@@ -1,0 +1,3 @@
+repository: https://github.com/Cepillar/ETP-R1.git
+revision: 1570c82c1a6acde9d7d55ad8b9d3f02682152b1f
+joint_pretrain: pretrained/r2r_rxr_ce/mlm.sap_habitat_depth/store2/model_step_367500.pt

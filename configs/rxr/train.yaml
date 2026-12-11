@@ -1,0 +1,18 @@
+# Initial RxR smoke configuration. Override the training budget after validation.
+task_config: task.yaml
+split: train
+suffix: ""
+envs: 1
+seed: 61
+geometry:
+  sampling: corridor
+  history: 0
+  depth_stride: 4
+train:
+  iterations: 2
+  save_every: 2
+  warmup: 0
+  lr: 0.0001
+  teacher_ratio: 0.75
+  max_decisions: 25
+  waypoint_aug: true

@@ -1,0 +1,8 @@
+task: rxr
+backbone: ../backbone/etp_r1.yaml
+upstream_config: run_rxr/iter_train.yaml
+policy_checkpoint: data/logs/checkpoints/release_rxr_grpo/store/ckpt.iter1320.pth
+waypoint_checkpoint: data/wp_pred/check_cwp_bestdist_hfov63
+depth_hfov: 63
+roles: [guide]
+languages: ["*"]

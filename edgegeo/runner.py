@@ -1,0 +1,227 @@
+"""Online DAgger and closed-loop evaluation using the native ETP-R1 trainer."""
+
+import json
+import math
+import time
+import types
+
+import torch
+
+from .adapters.etp_r1 import attach
+from .geometry import FEATURE_SIZE, SEGMENTS, SOURCES
+from .io import load_weights, write_json
+
+
+def validate_checkpoint(checkpoint, settings, sampling):
+    if checkpoint is None:
+        return
+    if checkpoint.get("task", settings["task"]) != settings["task"]:
+        raise ValueError("Adapter checkpoint and task differ")
+    if checkpoint.get("arm") != sampling:
+        raise ValueError("Adapter checkpoint and sampling mode differ")
+
+
+def geometry_counts(runtime):
+    return {name: int(value) for name, value in runtime.counts.items()}
+
+
+def parameters(encoder, branch):
+    return [(f"dune.{key}", p) for key, p in encoder.named_parameters()] + [
+        (f"fusion.{key}", p) for key, p in branch.named_parameters()
+    ]
+
+
+def track_episode(trainer, state):
+    reset = trainer.envs.reset
+
+    def reset_episode():
+        observations = reset()
+        state["episodes"] = [str(episode.episode_id) for episode in trainer.envs.current_episodes()]
+        state["episode"] = state["episodes"][0]
+        return observations
+
+    trainer.envs.reset = reset_episode
+
+
+def train(trainer, args, settings):
+    native_init = trainer._initialize_policy
+    native_interval = trainer._train_interval
+    resume = load_weights(args.resume) if args.resume else None
+    start = int(resume["iteration"]) if resume is not None else 0
+    if resume is not None and (not 0 < start < settings["train"]["iterations"]):
+        raise ValueError("resume checkpoint must precede the final iteration")
+    validate_checkpoint(resume, settings, args.sampling)
+    prior_rollouts = (args.prior_rollouts if args.prior_rollouts is not None else
+                      (resume.get("rollouts") if resume is not None else 0))
+    if resume is not None and (prior_rollouts is None or prior_rollouts < 1):
+        raise ValueError("For legacy checkpoints, pass the recorded --prior-rollouts count")
+    initial_dune_state = None if resume is not None else load_weights(args.dune_checkpoint)["model"]
+    state = {"updates": start, "rollouts": prior_rollouts}
+    steps = args.output / "updates.jsonl"
+
+    def init(config, load_from_ckpt, observation_space, action_space):
+        native_init(config, load_from_ckpt, observation_space, action_space)
+        trainer.policy.requires_grad_(False)
+        tensors = list(trainer.policy.parameters()) + list(trainer.policy.buffers())
+        frozen_versions = [(tensor, tensor._version) for tensor in tensors]
+        encoder, branch = attach(trainer, settings["geometry"], initial_dune_state if resume is None else resume["dune"])
+        track_episode(trainer, state)
+        encoder.requires_grad_(True)
+        branch.requires_grad_(True)
+        named = parameters(encoder, branch)
+        trainable_ids = {id(param) for _, param in named}
+        assert trainable_ids == {id(param) for param in trainer.policy.parameters() if param.requires_grad}
+        native_train_mode = trainer.policy.train
+
+        with torch.no_grad():
+            device = encoder.half_extents.device
+            tokens = torch.ones((2, SOURCES, SEGMENTS, FEATURE_SIZE), device=device)
+            nodes = torch.randn((2, branch.node_query.in_features), device=device)
+            words = nodes[:1]
+            delta, _ = branch(nodes, words, torch.ones(1, dtype=torch.bool, device=device),
+                              tokens, torch.ones((2, SOURCES, SEGMENTS), dtype=torch.bool, device=device))
+            assert torch.equal(nodes + delta, nodes), "zero-init adapter changed candidate features"
+
+        def train_mode(mode=True):
+            native_train_mode(False)
+            encoder.train(mode)
+            branch.train(mode)
+            return trainer.policy
+
+        trainer.policy.train = train_mode
+        # Match AdamW grouping for weights, including the DUNE MLP and excluding LayerNorm.
+        regularized = {id(module.weight) for model in (encoder, branch)
+                       for module in model.modules() if isinstance(module, torch.nn.Linear)}
+        decay = [value for _, value in named if id(value) in regularized]
+        no_decay = [value for _, value in named if id(value) not in regularized]
+        trainer.optimizer = torch.optim.AdamW(
+            [{"params": decay, "weight_decay": 0.01}, {"params": no_decay, "weight_decay": 0.0}],
+            lr=settings["train"]["lr"],
+        )
+        trainer.scheduler = torch.optim.lr_scheduler.LambdaLR(
+            trainer.optimizer, lambda step: min(1.0, step / settings["train"]["warmup"]) if settings["train"]["warmup"] else 1.0,
+        )
+        if resume is not None:
+            branch.load_state_dict(resume["fusion"])
+            trainer.optimizer.load_state_dict(resume["optimizer"])
+            trainer.scheduler.load_state_dict(resume["scheduler"])
+            if trainer.scheduler.last_epoch != start:
+                raise ValueError("scheduler position does not match the saved iteration")
+            print(f"Resume from {args.resume} at iteration {start}, {prior_rollouts} prior rollouts, "
+                  f"new rollout batch size {settings['envs']}", flush=True)
+        initial = {key: param.detach().clone() for key, param in named}
+        state["start"] = time.monotonic()
+        state["last_step"] = state["start"]
+        print("EdgeGeo optimizer trainable_params", sum(value.numel() for _, value in named), flush=True)
+
+        def after_update(optimizer, _args, _kwargs):
+            assert len(state["episodes"]) == settings["envs"], state["episodes"]
+            state["updates"] += 1
+            state["rollouts"] += len(state["episodes"])
+            now = time.monotonic()
+            loss = float(trainer.loss.detach())
+            assert math.isfinite(loss)
+            row = {"update": state["updates"], "episode_id": state["episode"], "loss": loss,
+                   "episode_ids": state["episodes"], "rollouts": state["rollouts"],
+                   "seconds": now - state["last_step"], "lr": optimizer.param_groups[0]["lr"]}
+            state["last_step"] = now
+            if state["updates"] <= 2 or state["updates"] % 10 == 0:
+                row["dune_grad_l1"] = sum(float(value.grad.detach().abs().sum())
+                                          for value in encoder.parameters() if value.grad is not None)
+                if settings["train"]["iterations"] == 2 and state["updates"] == 2:
+                    assert row["dune_grad_l1"] > 0, "DUNE encoder did not receive a gradient"
+                print("EdgeGeo update", json.dumps(row), flush=True)
+            with steps.open("a") as file:
+                file.write(json.dumps(row) + "\n")
+
+        trainer.optimizer.register_step_post_hook(after_update)
+
+        def save(iteration):
+            assert all(tensor._version == version for tensor, version in frozen_versions), "base policy mutated"
+            assert state["updates"] == iteration, "AMP skipped one or more optimizer updates"
+            state["changed"] = {
+                prefix: sum(int((param.detach() != initial[key]).count_nonzero())
+                            for key, param in named if key.startswith(prefix))
+                for prefix in ("dune.", "fusion.")
+            }
+            assert all(value > 0 for value in state["changed"].values()), state["changed"]
+            stats = geometry_counts(trainer.edgegeo_runtime)
+            assert stats["sampled_points"] > 0
+            assert stats["outside_samples"] > 0 if args.sampling == "view" else stats["outside_samples"] == 0
+            checkpoint = args.output / f"adapter.step{iteration}.pt"
+            temporary = checkpoint.with_suffix(".tmp")
+            torch.save({"arm": args.sampling, "task": settings["task"], "iteration": iteration,
+                        "rollouts": state["rollouts"], "dune": encoder.state_dict(),
+                        "fusion": branch.state_dict(), "optimizer": trainer.optimizer.state_dict(),
+                        "scheduler": trainer.scheduler.state_dict(), "scaler": trainer.scaler.state_dict()},
+                       temporary)
+            temporary.replace(checkpoint)
+            report = {"status": "complete" if iteration == settings["train"]["iterations"] else "running",
+                      "iteration": iteration, "optimizer_updates": state["updates"],
+                      "envs": settings["envs"], "rollouts": state["rollouts"],
+                      "resume_iteration": start, "prior_rollouts": prior_rollouts,
+                      "changed_elements": state["changed"], "geometry": stats,
+                      "peak_reserved_mib": torch.cuda.max_memory_reserved() / 2**20,
+                      "seconds_since_init": time.monotonic() - state["start"],
+                      "checkpoint": str(checkpoint)}
+            write_json(args.output / "status.json", report)
+
+        trainer.save_checkpoint = save
+        return start
+
+    trainer._initialize_policy = init
+    if resume is not None:
+        def first_interval(*values):
+            trainer.scaler.load_state_dict(resume["scaler"])
+            trainer._train_interval = native_interval
+            return native_interval(*values)
+
+        trainer._train_interval = first_interval
+    trainer.train()
+    trainer.envs.close()
+
+
+def evaluate(trainer, args, ids, settings):
+    native_init = trainer._initialize_policy
+    state = {}
+    trainer.get_ckpt_id = types.MethodType(lambda self, path: 0, trainer)
+
+    def init(config, load_from_ckpt, observation_space, action_space):
+        native_init(config, load_from_ckpt, observation_space, action_space)
+        if args.sampling != "baseline":
+            checkpoint = load_weights(args.checkpoint)
+            validate_checkpoint(checkpoint, settings, args.sampling)
+            _, branch = attach(trainer, settings["geometry"], checkpoint["dune"])
+            branch.load_state_dict(checkpoint["fusion"])
+        trainer.policy.requires_grad_(False)
+        trainer.policy.eval()
+        track_episode(trainer, state)
+        net = trainer.policy.net
+        forward = net.forward
+
+        def traced(*values, **kwargs):
+            output = forward(*values, **kwargs)
+            if kwargs.get("mode") == "navigation":
+                logits = output["global_logits"][0]
+                choice = int(logits.argmax())
+                candidates = kwargs["gmap_vp_ids"][0]
+                action = candidates[choice] if choice else "STOP"
+                with (args.output / "planner.jsonl").open("a") as file:
+                    file.write(json.dumps({"episode_id": state["episode"], "choice": action}) + "\n")
+            return output
+
+        net.forward = traced
+        return 0
+
+    trainer._initialize_policy = init
+    trainer.eval()
+    result, = (args.output / "results").glob("stats_ep_ckpt_0_*.json")
+    rows = json.loads(result.read_text())
+    if ids is not None and set(rows) != set(ids):
+        raise RuntimeError(f"Expected {len(ids)} requested episode IDs and received {len(rows)}")
+    if args.episodes is not None and len(rows) != args.episodes:
+        raise RuntimeError(f"Expected {args.episodes} episodes and received {len(rows)}")
+    assert all(math.isfinite(value) for row in rows.values() for value in row.values())
+    print("EdgeGeo evaluated", len(rows), result, flush=True)
+    write_json(args.output / "status.json", {"status": "complete", "episodes": len(rows),
+                                             "result_json": str(result)})

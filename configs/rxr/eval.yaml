@@ -1,0 +1,9 @@
+task_config: task.yaml
+split: val_unseen
+suffix: ""
+envs: 1
+seed: 20261118
+geometry:
+  sampling: corridor
+  history: 0
+  depth_stride: 4

@@ -1,0 +1,4 @@
+The original EdgeGeo-VLN source does not yet declare a project-wide license.
+
+edgegeo/dune3d.py retains its GPL-3.0-or-later notice. See LICENSES/GPL-3.0-or-later.txt.
+The notice for the external ETP-R1 dependency is in LICENSES/ETP-R1-MIT.txt.

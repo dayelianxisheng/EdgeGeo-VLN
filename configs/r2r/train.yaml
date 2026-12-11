@@ -1,0 +1,17 @@
+task_config: task.yaml
+split: train
+suffix: "_90"
+envs: 8
+seed: 61
+geometry:
+  sampling: corridor
+  history: 0
+  depth_stride: 4
+train:
+  iterations: 800
+  save_every: 200
+  warmup: 500
+  lr: 0.0001
+  teacher_ratio: 0.75
+  max_decisions: 15
+  waypoint_aug: true

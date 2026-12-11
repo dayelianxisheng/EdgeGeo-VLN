@@ -1,0 +1,6 @@
+task: r2r
+backbone: ../backbone/etp_r1.yaml
+upstream_config: run_r2r/iter_train.yaml
+policy_checkpoint: data/logs/checkpoints/release_r2r_grpo/store/ckpt.iter270.pth
+waypoint_checkpoint: data/wp_pred/check_cwp_bestdist_hfov90
+depth_hfov: 90
