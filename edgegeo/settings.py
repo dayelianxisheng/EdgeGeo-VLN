@@ -5,7 +5,7 @@ from pathlib import Path
 from .io import yaml_config
 
 
-def resolve(config_path, etp_root, sampling=None, envs=None, iterations=None, warmup=None):
+def resolve(config_path, etp_root, sampling=None, envs=None, iterations=None, warmup=None, geometry_query=None):
     path = Path(config_path).resolve()
     settings = yaml_config(path)
     task_path = (path.parent / settings["task_config"]).resolve()
@@ -29,6 +29,14 @@ def resolve(config_path, etp_root, sampling=None, envs=None, iterations=None, wa
         raise FileNotFoundError(settings["upstream_config"])
     if sampling is not None:
         settings["geometry"]["sampling"] = sampling
+    geometry = settings["geometry"]
+    geometry["query"] = geometry_query or geometry.get("query", "full")
+    if geometry["query"] not in ("full", "progress"):
+        raise ValueError("Geometry query must be full or progress")
+    if geometry["query"] == "progress" and (
+        settings["task"] != "r2r" or geometry["sampling"] != "corridor" or geometry["history"] != 0
+    ):
+        raise ValueError("Progress queries require R2R-CE and single-frame corridor geometry")
     if envs is not None:
         settings["envs"] = envs
     if settings["envs"] < 1 or settings["geometry"]["depth_stride"] < 1 or settings["geometry"]["history"] < 0:

@@ -19,6 +19,17 @@ def validate_checkpoint(checkpoint, settings, sampling):
         raise ValueError("Adapter checkpoint and task differ")
     if checkpoint.get("arm") != sampling:
         raise ValueError("Adapter checkpoint and sampling mode differ")
+    if checkpoint.get("geometry_query", "full") != settings["geometry"].get("query", "full"):
+        raise ValueError("Adapter checkpoint and geometry query mode differ")
+
+
+class AuditedAdamW(torch.optim.AdamW):
+    """Expose actual updates on the PyTorch version used by ETP-R1."""
+
+    def step(self, closure=None):
+        loss = super().step(closure)
+        self.after_update(self)
+        return loss
 
 
 def geometry_counts(runtime):
@@ -94,7 +105,7 @@ def train(trainer, args, settings):
                        for module in model.modules() if isinstance(module, torch.nn.Linear)}
         decay = [value for _, value in named if id(value) in regularized]
         no_decay = [value for _, value in named if id(value) not in regularized]
-        trainer.optimizer = torch.optim.AdamW(
+        trainer.optimizer = AuditedAdamW(
             [{"params": decay, "weight_decay": 0.01}, {"params": no_decay, "weight_decay": 0.0}],
             lr=settings["train"]["lr"],
         )
@@ -114,7 +125,7 @@ def train(trainer, args, settings):
         state["last_step"] = state["start"]
         print("EdgeGeo optimizer trainable_params", sum(value.numel() for _, value in named), flush=True)
 
-        def after_update(optimizer, _args, _kwargs):
+        def after_update(optimizer):
             assert len(state["episodes"]) == settings["envs"], state["episodes"]
             state["updates"] += 1
             state["rollouts"] += len(state["episodes"])
@@ -128,13 +139,16 @@ def train(trainer, args, settings):
             if state["updates"] <= 2 or state["updates"] % 10 == 0:
                 row["dune_grad_l1"] = sum(float(value.grad.detach().abs().sum())
                                           for value in encoder.parameters() if value.grad is not None)
+                if hasattr(branch, "progress"):
+                    row["progress_grad_l1"] = sum(float(value.grad.detach().abs().sum())
+                                                  for value in branch.progress.parameters() if value.grad is not None)
                 if settings["train"]["iterations"] == 2 and state["updates"] == 2:
                     assert row["dune_grad_l1"] > 0, "DUNE encoder did not receive a gradient"
                 print("EdgeGeo update", json.dumps(row), flush=True)
             with steps.open("a") as file:
                 file.write(json.dumps(row) + "\n")
 
-        trainer.optimizer.register_step_post_hook(after_update)
+        trainer.optimizer.after_update = after_update
 
         def save(iteration):
             assert all(tensor._version == version for tensor, version in frozen_versions), "base policy mutated"
@@ -151,6 +165,7 @@ def train(trainer, args, settings):
             checkpoint = args.output / f"adapter.step{iteration}.pt"
             temporary = checkpoint.with_suffix(".tmp")
             torch.save({"arm": args.sampling, "task": settings["task"], "iteration": iteration,
+                        "geometry_query": settings["geometry"].get("query", "full"),
                         "rollouts": state["rollouts"], "dune": encoder.state_dict(),
                         "fusion": branch.state_dict(), "optimizer": trainer.optimizer.state_dict(),
                         "scheduler": trainer.scheduler.state_dict(), "scaler": trainer.scaler.state_dict()},
@@ -191,7 +206,8 @@ def evaluate(trainer, args, ids, settings):
         if args.sampling != "baseline":
             checkpoint = load_weights(args.checkpoint)
             validate_checkpoint(checkpoint, settings, args.sampling)
-            _, branch = attach(trainer, settings["geometry"], checkpoint["dune"])
+            trace_path = args.output / "clause_geometry.jsonl" if args.trace_geometry else None
+            _, branch = attach(trainer, settings["geometry"], checkpoint["dune"], trace_path)
             branch.load_state_dict(checkpoint["fusion"])
         trainer.policy.requires_grad_(False)
         trainer.policy.eval()

@@ -127,6 +127,8 @@ def entrypoint(phase):
     parser.add_argument("--etp-root", default=os.environ.get("EDGEGEO_ETP_R1_ROOT"))
     parser.add_argument("--output", type=lambda path: Path(path).resolve())
     parser.add_argument("--sampling", choices=("view", "corridor", "baseline"))
+    parser.add_argument("--geometry-query", choices=("full", "progress"),
+                        help="Query candidate geometry with the full instruction or estimated clause progress")
     parser.add_argument("--manifest", type=lambda path: Path(path).resolve())
     parser.add_argument("--dry-run", action="store_true", help="Print the resolved settings without Habitat or assets")
     parser.add_argument("--check-config", action="store_true", help="Load and print the native ETP-R1 config on CPU")
@@ -140,11 +142,14 @@ def entrypoint(phase):
     else:
         parser.add_argument("--checkpoint", type=lambda path: Path(path).resolve())
         parser.add_argument("--episodes", type=int)
+        parser.add_argument("--trace-geometry", action="store_true",
+                            help="Record clause probabilities and candidate segment attention")
     args = parser.parse_args()
     if args.etp_root is None:
         parser.error("provide --etp-root or set EDGEGEO_ETP_R1_ROOT")
     settings = resolve(args.config, args.etp_root, args.sampling,
-                       getattr(args, "envs", None), getattr(args, "iterations", None), getattr(args, "warmup", None))
+                       getattr(args, "envs", None), getattr(args, "iterations", None),
+                       getattr(args, "warmup", None), geometry_query=args.geometry_query)
     if (phase == "train") != ("train" in settings):
         parser.error("use the matching train or eval configuration")
     args.sampling = settings["geometry"]["sampling"]
@@ -152,6 +157,8 @@ def entrypoint(phase):
         parser.error("unknown geometry sampling mode")
     if phase == "train" and args.sampling == "baseline":
         parser.error("baseline is evaluation only")
+    if getattr(args, "trace_geometry", False) and settings["geometry"]["query"] != "progress":
+        parser.error("--trace-geometry requires --geometry-query progress")
     ids = manifest_ids(args.manifest, settings["split"], phase)
     if phase == "evaluate" and args.episodes is not None:
         if args.episodes < 1 or ids is not None:

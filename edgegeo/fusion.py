@@ -26,11 +26,13 @@ class EdgeGeometryResidual(nn.Module):
         self.fusion_weight = nn.Parameter(torch.zeros(()))
         self.scale = width ** -0.5
 
-    def forward(self, nodes, language, language_mask, tokens, token_mask):
+    def forward(self, nodes, language, language_mask, tokens, token_mask, language_log_prior=None):
         query = self.node_query(nodes)
         words = self.language_key(language)
         language_logits = (query @ words.T) * self.scale
-        language_scores = _masked_softmax(language_logits, language_mask)
+        if language_log_prior is not None:
+            language_logits = language_logits.float() + language_log_prior
+        language_scores = _masked_softmax(language_logits, language_mask).to(words.dtype)
         query = query + language_scores @ words
         geometry = self.token_encoder(tokens)
         geometry = geometry + self.segment[None, None] + self.source[None, :, None]
