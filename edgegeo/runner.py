@@ -25,6 +25,8 @@ def validate_checkpoint(checkpoint, settings, sampling):
         raise ValueError("Adapter checkpoint and geometry query mode differ")
     if checkpoint.get("geometry_layout", "segments") != settings["geometry"].get("layout", "segments"):
         raise ValueError("Adapter checkpoint and corridor layout differ")
+    if checkpoint.get("geometry_ablation", "none") != settings["geometry"].get("ablation", "none"):
+        raise ValueError("Adapter checkpoint and geometry ablation differ")
 
 
 class AuditedAdamW(torch.optim.AdamW):
@@ -85,7 +87,9 @@ def train(trainer, args, settings):
                       (resume.get("rollouts") if resume is not None else 0))
     if resume is not None and (prior_rollouts is None or prior_rollouts < 1):
         raise ValueError("For legacy checkpoints, pass the recorded --prior-rollouts count")
-    initial_dune_state = None if resume is not None else load_weights(args.dune_checkpoint)["model"]
+    initial_dune_state = None
+    if resume is None and args.dune_checkpoint is not None:
+        initial_dune_state = load_weights(args.dune_checkpoint)["model"]
     state = {"updates": start, "rollouts": prior_rollouts,
              "unique_episodes": set(resume.get("unique_episode_ids", [])) if resume else set()}
     steps = args.output / "updates.jsonl"
@@ -169,7 +173,7 @@ def train(trainer, args, settings):
                 if hasattr(branch, "progress"):
                     row["progress_grad_l1"] = sum(float(value.grad.detach().abs().sum())
                                                   for value in branch.progress.parameters() if value.grad is not None)
-                if settings["train"]["iterations"] == 2 and state["updates"] == 2:
+                if settings["train"]["iterations"] == 2 and state["updates"] == 2 and trainable["dune."]:
                     assert row["dune_grad_l1"] > 0, "DUNE encoder did not receive a gradient"
                 print("EdgeGeo update", json.dumps(row), flush=True)
             with steps.open("a") as file:
@@ -185,7 +189,8 @@ def train(trainer, args, settings):
                             for key, param in named if key.startswith(prefix))
                 for prefix in ("dune.", "fusion.")
             }
-            assert all(value > 0 for value in state["changed"].values()), state["changed"]
+            assert all(value > 0 for prefix, value in state["changed"].items()
+                       if trainable[prefix]), state["changed"]
             stats = geometry_counts(trainer.edgegeo_runtime)
             assert stats["sampled_points"] > 0
             assert stats["outside_samples"] > 0 if args.sampling == "view" else stats["outside_samples"] == 0
@@ -194,6 +199,7 @@ def train(trainer, args, settings):
             torch.save({"arm": args.sampling, "task": settings["task"], "iteration": iteration,
                         "geometry_query": settings["geometry"].get("query", "full"),
                         "geometry_layout": settings["geometry"].get("layout", "segments"),
+                        "geometry_ablation": settings["geometry"].get("ablation", "none"),
                         "rollouts": state["rollouts"], "dune": encoder.state_dict(),
                         "unique_episode_ids": sorted(state["unique_episodes"]),
                         "fusion": branch.state_dict(), "optimizer": trainer.optimizer.state_dict(),

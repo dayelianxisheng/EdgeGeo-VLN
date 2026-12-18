@@ -45,3 +45,19 @@ def analytic_dual(points, half_extents):
     delta = (points.abs() - half_extents).clamp_min(0.)
     unit = delta / delta.norm(dim=-1, keepdim=True).clamp_min(1e-12)
     return torch.cat([unit * (points >= 0), unit * (points < 0)], -1)
+
+
+class AnalyticBoxFeatures(nn.Module):
+    """Match the DUNE3D channels using exact box geometry and zero learned channels."""
+
+    def __init__(self, half_extents):
+        super().__init__()
+        self.register_buffer("half_extents", torch.tensor(half_extents, dtype=torch.float32))
+
+    def forward(self, points):
+        distance = analytic_distance(points, self.half_extents)
+        dual = analytic_dual(points, self.half_extents)
+        direction = -(dual[..., :3] - dual[..., 3:])
+        hidden_padding = points.new_zeros((*points.shape[:-1], 32))
+        features = torch.cat((points, dual, direction, distance.unsqueeze(-1), hidden_padding), dim=-1)
+        return {"features": features, "distance": distance}

@@ -9,7 +9,7 @@ from weakref import WeakKeyDictionary
 
 import torch
 
-from ..dune3d import Dune3D
+from ..dune3d import AnalyticBoxFeatures, Dune3D
 from ..fusion import EdgeGeometryResidual
 from ..geometry import DepthFrame, SEGMENTS, describe_edge, describe_single_corridor
 from ..progress import ClauseProgress, InstructionClauses
@@ -188,11 +188,20 @@ def register_datasets():
 def attach(trainer, geometry, dune_state, trace_path=None):
     net = trainer.policy.net
     device = next(net.parameters()).device
-    half_extents = dune_state["half_extents"].tolist()
+    analytic = geometry.get("ablation") == "analytic"
+    if analytic:
+        agent = trainer.config.TASK_CONFIG.SIMULATOR.AGENT_0
+        half_extents = (agent.RADIUS, agent.RADIUS, agent.HEIGHT / 2)
+    else:
+        half_extents = dune_state["half_extents"].tolist()
     single = geometry.get("layout") == "single"
     with torch.random.fork_rng(devices=[], enabled=single):
-        dune = Dune3D(half_extents).to(device)
-    dune.load_state_dict(dune_state, strict=True)
+        dune = (AnalyticBoxFeatures(half_extents) if analytic else Dune3D(half_extents)).to(device)
+    if dune_state is not None:
+        if analytic and not torch.allclose(dune_state["half_extents"].to(device), dune.half_extents,
+                                           atol=1e-5, rtol=0):
+            raise ValueError("Analytic checkpoint footprint differs from the Habitat agent")
+        dune.load_state_dict(dune_state, strict=True)
     branch = EdgeGeometryResidual(nav_size=net.vln_bert.config.hidden_size).to(device)
     splitter = None
     if geometry.get("query", "full") == "progress":
