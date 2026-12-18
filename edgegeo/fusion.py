@@ -44,6 +44,20 @@ class EdgeGeometryResidual(nn.Module):
         return self.fusion_weight.sigmoid() * self.output(readout), weights
 
 
+class LinearGeometryResidual(nn.Module):
+    """Project the one current-frame corridor token at its candidate node."""
+
+    def __init__(self, nav_size):
+        super().__init__()
+        self.output = nn.Linear(FEATURE_SIZE, nav_size, bias=False)
+        nn.init.zeros_(self.output.weight)
+
+    def forward(self, nodes, language, language_mask, tokens, token_mask, language_log_prior=None):
+        valid = token_mask[:, 0, 0]
+        delta = self.output(tokens[:, 0, 0]) * valid[:, None]
+        return delta, token_mask.flatten(1, 2).to(delta.dtype)
+
+
 def _masked_softmax(logits, mask):
     weights = logits.float().masked_fill(~mask, -1e8).softmax(dim=-1)
     weights = weights * mask

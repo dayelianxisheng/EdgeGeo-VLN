@@ -1,5 +1,6 @@
 """Online DAgger and closed-loop evaluation using the native ETP-R1 trainer."""
 
+import hashlib
 import json
 import math
 import os
@@ -149,6 +150,16 @@ def train(trainer, args, settings):
             print(f"Resume from {args.resume} at iteration {start}, {prior_rollouts} prior rollouts, "
                   f"new rollout batch size {settings['envs']}", flush=True)
         initial = {key: param.detach().clone() for key, param in named}
+        attributes = {}
+        if settings["geometry"].get("layout") == "single":
+            for prefix in ("dune.", "fusion."):
+                digest = hashlib.sha256()
+                for key, value in initial.items():
+                    if key.startswith(prefix):
+                        digest.update(key.encode())
+                        digest.update(value.cpu().numpy().tobytes())
+                attributes[prefix] = digest.hexdigest()
+            write_json(args.output / "initial_parameters.sha256.json", attributes)
         state["start"] = time.monotonic()
         state["last_step"] = state["start"]
         trainable = {prefix: sum(value.numel() for key, value in named if key.startswith(prefix))
@@ -167,15 +178,22 @@ def train(trainer, args, settings):
                    "episode_ids": state["episodes"], "rollouts": state["rollouts"],
                    "seconds": now - state["last_step"], "lr": optimizer.param_groups[0]["lr"]}
             state["last_step"] = now
-            if state["updates"] <= 2 or state["updates"] % 10 == 0:
+            show_update = state["updates"] <= 2 or state["updates"] % 10 == 0
+            if show_update or attributes:
                 row["dune_grad_l1"] = sum(float(value.grad.detach().abs().sum())
                                           for value in encoder.parameters() if value.grad is not None)
+                if attributes:
+                    row["fusion_grad_l1"] = sum(float(value.grad.detach().abs().sum())
+                                                for value in branch.parameters() if value.grad is not None)
+                    row["environment_count"] = len(state["episodes"])
+                    row["gradient_accumulation"] = 1
                 if hasattr(branch, "progress"):
                     row["progress_grad_l1"] = sum(float(value.grad.detach().abs().sum())
                                                   for value in branch.progress.parameters() if value.grad is not None)
                 if settings["train"]["iterations"] == 2 and state["updates"] == 2 and trainable["dune."]:
                     assert row["dune_grad_l1"] > 0, "DUNE encoder did not receive a gradient"
-                print("EdgeGeo update", json.dumps(row), flush=True)
+                if show_update:
+                    print("EdgeGeo update", json.dumps(row), flush=True)
             with steps.open("a") as file:
                 file.write(json.dumps(row) + "\n")
 

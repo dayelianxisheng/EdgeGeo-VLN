@@ -10,7 +10,7 @@ from weakref import WeakKeyDictionary
 import torch
 
 from ..dune3d import AnalyticBoxFeatures, Dune3D
-from ..fusion import EdgeGeometryResidual
+from ..fusion import EdgeGeometryResidual, LinearGeometryResidual
 from ..geometry import DepthFrame, SEGMENTS, describe_edge, describe_single_corridor
 from ..progress import ClauseProgress, InstructionClauses
 
@@ -202,7 +202,8 @@ def attach(trainer, geometry, dune_state, trace_path=None):
                                            atol=1e-5, rtol=0):
             raise ValueError("Analytic checkpoint footprint differs from the Habitat agent")
         dune.load_state_dict(dune_state, strict=True)
-    branch = EdgeGeometryResidual(nav_size=net.vln_bert.config.hidden_size).to(device)
+    fusion = LinearGeometryResidual if geometry.get("ablation") == "linear" else EdgeGeometryResidual
+    branch = fusion(nav_size=net.vln_bert.config.hidden_size).to(device)
     splitter = None
     if geometry.get("query", "full") == "progress":
         from transformers import AutoTokenizer

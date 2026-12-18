@@ -130,7 +130,7 @@ def entrypoint(phase):
     parser.add_argument("--geometry-query", choices=("full", "progress"),
                         help="Query candidate geometry with the full instruction or estimated clause progress")
     parser.add_argument("--corridor-layout", choices=("segments", "single"), default="segments")
-    parser.add_argument("--geometry-ablation", choices=("none", "analytic"), default="none")
+    parser.add_argument("--geometry-ablation", choices=("none", "analytic", "linear"), default="none")
     parser.add_argument("--manifest", type=lambda path: Path(path).resolve())
     parser.add_argument("--dry-run", action="store_true", help="Print the resolved settings without Habitat or assets")
     parser.add_argument("--check-config", action="store_true", help="Load and print the native ETP-R1 config on CPU")
