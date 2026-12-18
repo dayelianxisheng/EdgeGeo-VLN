@@ -2,6 +2,8 @@
 
 import json
 import math
+import os
+import subprocess
 import time
 import types
 
@@ -21,6 +23,8 @@ def validate_checkpoint(checkpoint, settings, sampling):
         raise ValueError("Adapter checkpoint and sampling mode differ")
     if checkpoint.get("geometry_query", "full") != settings["geometry"].get("query", "full"):
         raise ValueError("Adapter checkpoint and geometry query mode differ")
+    if checkpoint.get("geometry_layout", "segments") != settings["geometry"].get("layout", "segments"):
+        raise ValueError("Adapter checkpoint and corridor layout differ")
 
 
 class AuditedAdamW(torch.optim.AdamW):
@@ -34,6 +38,21 @@ class AuditedAdamW(torch.optim.AdamW):
 
 def geometry_counts(runtime):
     return {name: int(value) for name, value in runtime.counts.items()}
+
+
+def apply_allocator_limit():
+    cap = os.environ.get("EDGEGEO_GPU_CAP_MIB")
+    if cap is None:
+        return
+    used = int(subprocess.check_output([
+        "nvidia-smi", "-i", "0", "--query-gpu=memory.used", "--format=csv,noheader,nounits"
+    ], text=True).strip())
+    external = max(0, used * 2**20 - torch.cuda.memory_reserved(0))
+    allowance = (int(cap) - 1024) * 2**20 - external
+    if allowance <= 0:
+        raise RuntimeError("Insufficient GPU allocation for the requested EdgeGeo cap")
+    total = torch.cuda.get_device_properties(0).total_memory
+    torch.cuda.set_per_process_memory_fraction(min(1., allowance / total), 0)
 
 
 def parameters(encoder, branch):
@@ -67,10 +86,12 @@ def train(trainer, args, settings):
     if resume is not None and (prior_rollouts is None or prior_rollouts < 1):
         raise ValueError("For legacy checkpoints, pass the recorded --prior-rollouts count")
     initial_dune_state = None if resume is not None else load_weights(args.dune_checkpoint)["model"]
-    state = {"updates": start, "rollouts": prior_rollouts}
+    state = {"updates": start, "rollouts": prior_rollouts,
+             "unique_episodes": set(resume.get("unique_episode_ids", [])) if resume else set()}
     steps = args.output / "updates.jsonl"
 
     def init(config, load_from_ckpt, observation_space, action_space):
+        apply_allocator_limit()
         native_init(config, load_from_ckpt, observation_space, action_space)
         trainer.policy.requires_grad_(False)
         tensors = list(trainer.policy.parameters()) + list(trainer.policy.buffers())
@@ -87,10 +108,13 @@ def train(trainer, args, settings):
         with torch.no_grad():
             device = encoder.half_extents.device
             tokens = torch.ones((2, SOURCES, SEGMENTS, FEATURE_SIZE), device=device)
-            nodes = torch.randn((2, branch.node_query.in_features), device=device)
+            nodes = torch.randn((2, trainer.policy.net.vln_bert.config.hidden_size), device=device)
             words = nodes[:1]
-            delta, _ = branch(nodes, words, torch.ones(1, dtype=torch.bool, device=device),
-                              tokens, torch.ones((2, SOURCES, SEGMENTS), dtype=torch.bool, device=device))
+            valid = torch.ones((2, SOURCES, SEGMENTS), dtype=torch.bool, device=device)
+            if settings["geometry"].get("layout") == "single":
+                valid.zero_()
+                valid[:, 0, 0] = True
+            delta, _ = branch(nodes, words, torch.ones(1, dtype=torch.bool, device=device), tokens, valid)
             assert torch.equal(nodes + delta, nodes), "zero-init adapter changed candidate features"
 
         def train_mode(mode=True):
@@ -123,12 +147,15 @@ def train(trainer, args, settings):
         initial = {key: param.detach().clone() for key, param in named}
         state["start"] = time.monotonic()
         state["last_step"] = state["start"]
-        print("EdgeGeo optimizer trainable_params", sum(value.numel() for _, value in named), flush=True)
+        trainable = {prefix: sum(value.numel() for key, value in named if key.startswith(prefix))
+                     for prefix in ("dune.", "fusion.")}
+        print("EdgeGeo optimizer trainable_params", sum(trainable.values()), flush=True)
 
         def after_update(optimizer):
             assert len(state["episodes"]) == settings["envs"], state["episodes"]
             state["updates"] += 1
             state["rollouts"] += len(state["episodes"])
+            state["unique_episodes"].update(state["episodes"])
             now = time.monotonic()
             loss = float(trainer.loss.detach())
             assert math.isfinite(loss)
@@ -166,7 +193,9 @@ def train(trainer, args, settings):
             temporary = checkpoint.with_suffix(".tmp")
             torch.save({"arm": args.sampling, "task": settings["task"], "iteration": iteration,
                         "geometry_query": settings["geometry"].get("query", "full"),
+                        "geometry_layout": settings["geometry"].get("layout", "segments"),
                         "rollouts": state["rollouts"], "dune": encoder.state_dict(),
+                        "unique_episode_ids": sorted(state["unique_episodes"]),
                         "fusion": branch.state_dict(), "optimizer": trainer.optimizer.state_dict(),
                         "scheduler": trainer.scheduler.state_dict(), "scaler": trainer.scaler.state_dict()},
                        temporary)
@@ -174,6 +203,8 @@ def train(trainer, args, settings):
             report = {"status": "complete" if iteration == settings["train"]["iterations"] else "running",
                       "iteration": iteration, "optimizer_updates": state["updates"],
                       "envs": settings["envs"], "rollouts": state["rollouts"],
+                      "unique_episodes": len(state["unique_episodes"]),
+                      "gradient_accumulation": 1, "trainable_parameters": trainable,
                       "resume_iteration": start, "prior_rollouts": prior_rollouts,
                       "changed_elements": state["changed"], "geometry": stats,
                       "peak_reserved_mib": torch.cuda.max_memory_reserved() / 2**20,
@@ -202,6 +233,7 @@ def evaluate(trainer, args, ids, settings):
     trainer.get_ckpt_id = types.MethodType(lambda self, path: 0, trainer)
 
     def init(config, load_from_ckpt, observation_space, action_space):
+        apply_allocator_limit()
         native_init(config, load_from_ckpt, observation_space, action_space)
         if args.sampling != "baseline":
             checkpoint = load_weights(args.checkpoint)

@@ -151,3 +151,54 @@ def describe_edge(start, end, current, history, dune, max_points=32, corridor_on
             tokens[source, index, 46] = result['distance'].mean()
             tokens[source, index, 47] = math.log1p(min(count, 256)) / math.log(257)
     return tokens, valid
+
+
+def describe_single_corridor(start, end, current, history, dune, max_points=32,
+                             corridor_only=None, counts=None):
+    """Use one token for one current-view swept corridor."""
+    if history or corridor_only is not True:
+        raise ValueError("The single-corridor audit requires current-view corridor sampling.")
+    tokens = current.points.new_zeros(SOURCES, SEGMENTS, FEATURE_SIZE)
+    valid = torch.zeros((SOURCES, SEGMENTS), device=tokens.device, dtype=torch.bool)
+    origin = current.points.new_tensor(start)
+    delta = current.points.new_tensor(end) - origin
+    delta[1] = 0
+    length = delta.norm()
+    if length <= .05:
+        return tokens, valid
+
+    direction = delta / length
+    right = torch.stack((-direction[2], direction[1], direction[0]))
+    half_width, half_height = dune.half_extents[1:]
+    corridor = half_width + .35
+    stations = torch.linspace(.08, .92, 9, device=origin.device, dtype=origin.dtype) * length
+    lanes = origin.new_tensor([-1., 0., 1.]) * half_width
+    rays = (origin + stations[:, None, None] * direction + lanes[None, :, None] * right).reshape(-1, 3)
+    rays[:, 1] += half_height
+
+    view = int((current.forward @ direction).argmax())
+    coverage = current.visibility(rays, view=view).float().mean()
+    points = current.points[current.point_views == view] - origin
+    along, lateral = points @ direction, points @ right
+    height = points[:, 1] - half_height
+    keep = ((along >= 0) & (along <= length) & (points[:, 1] > .08)
+            & (height <= half_height + .05) & (lateral.abs() <= corridor))
+    along = along[keep]
+    centers = (along / .25).round().mul(.25).clamp_min(0)
+    relative = torch.stack((along - torch.minimum(centers, length), lateral[keep], height[keep]), dim=-1)
+    count = len(relative)
+    tokens[0, 0, 48] = coverage
+    tokens[0, 0, 49] = length / 3.
+    valid[0, 0] = count > 0 or coverage > 0
+    if count:
+        nearest = (relative.abs() - dune.half_extents).clamp_min(0).norm(dim=-1)
+        picked = relative[nearest.topk(min(count, max_points * SEGMENTS), largest=False).indices]
+        encoded = dune(picked)
+        tokens[0, 0, :45] = encoded["features"].mean(0)
+        tokens[0, 0, 45] = encoded["distance"].min()
+        tokens[0, 0, 46] = encoded["distance"].mean()
+        tokens[0, 0, 47] = math.log1p(min(count, 256)) / math.log(257)
+        if counts is not None:
+            counts["outside_samples"] += (picked[:, 1].abs() > corridor).sum()
+            counts["sampled_points"] += len(picked)
+    return tokens, valid

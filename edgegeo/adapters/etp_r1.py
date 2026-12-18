@@ -2,6 +2,7 @@
 
 from collections import deque
 import json
+import os
 from pathlib import Path
 import types
 from weakref import WeakKeyDictionary
@@ -10,19 +11,21 @@ import torch
 
 from ..dune3d import Dune3D
 from ..fusion import EdgeGeometryResidual
-from ..geometry import DepthFrame, SEGMENTS, describe_edge
+from ..geometry import DepthFrame, SEGMENTS, describe_edge, describe_single_corridor
 from ..progress import ClauseProgress, InstructionClauses
 
 
 class EdgeRuntime:
     """Record only past observations of the rollout's own graph instance."""
 
-    def __init__(self, trainer, dune, history, stride, corridor_only, splitter=None, trace_path=None):
+    def __init__(self, trainer, dune, history, stride, corridor_only, splitter=None, trace_path=None,
+                 describe=describe_edge):
         self.trainer = trainer
         self.dune = dune
         self.history = history
         self.corridor_only = corridor_only
         self.stride = stride
+        self.describe = describe
         self.frames = WeakKeyDictionary()
         self.pending = None
         self.context = []
@@ -109,7 +112,7 @@ class EdgeRuntime:
                     _, front = graph.front_to_ghost_dist(ghost)
                     if front != current:
                         continue
-                    geometry, valid = describe_edge(
+                    geometry, valid = self.describe(
                         graph.node_pos[front], graph.ghost_aug_pos[ghost],
                         frame, history, self.dune,
                         corridor_only=self.corridor_only,
@@ -186,20 +189,23 @@ def attach(trainer, geometry, dune_state, trace_path=None):
     net = trainer.policy.net
     device = next(net.parameters()).device
     half_extents = dune_state["half_extents"].tolist()
-    dune = Dune3D(half_extents).to(device)
+    single = geometry.get("layout") == "single"
+    with torch.random.fork_rng(devices=[], enabled=single):
+        dune = Dune3D(half_extents).to(device)
     dune.load_state_dict(dune_state, strict=True)
     branch = EdgeGeometryResidual(nav_size=net.vln_bert.config.hidden_size).to(device)
     splitter = None
     if geometry.get("query", "full") == "progress":
         from transformers import AutoTokenizer
 
-        tokenizer_root = Path("bert_config/xlm-roberta-base")
+        tokenizer_root = Path(os.environ["EDGEGEO_ETP_R1_ROOT"]) / "bert_config" / "xlm-roberta-base"
         splitter = InstructionClauses(AutoTokenizer.from_pretrained(str(tokenizer_root), local_files_only=True))
         branch.progress = ClauseProgress(net.vln_bert.config.hidden_size).to(device)
     net.edgegeo_dune = dune
     net.edgegeo_fusion = branch
     runtime = EdgeRuntime(trainer, dune, geometry["history"], geometry["depth_stride"],
-                          geometry["sampling"] == "corridor", splitter, trace_path)
+                          geometry["sampling"] == "corridor", splitter, trace_path,
+                          describe_single_corridor if single else describe_edge)
     trainer.edgegeo_runtime = runtime
     native_graph = trainer._nav_gmap_variable
     native_forward = net.forward

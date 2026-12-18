@@ -129,6 +129,7 @@ def entrypoint(phase):
     parser.add_argument("--sampling", choices=("view", "corridor", "baseline"))
     parser.add_argument("--geometry-query", choices=("full", "progress"),
                         help="Query candidate geometry with the full instruction or estimated clause progress")
+    parser.add_argument("--corridor-layout", choices=("segments", "single"), default="segments")
     parser.add_argument("--manifest", type=lambda path: Path(path).resolve())
     parser.add_argument("--dry-run", action="store_true", help="Print the resolved settings without Habitat or assets")
     parser.add_argument("--check-config", action="store_true", help="Load and print the native ETP-R1 config on CPU")
@@ -153,6 +154,11 @@ def entrypoint(phase):
     if (phase == "train") != ("train" in settings):
         parser.error("use the matching train or eval configuration")
     args.sampling = settings["geometry"]["sampling"]
+    if args.corridor_layout == "single":
+        geometry = settings["geometry"]
+        if args.sampling != "corridor" or geometry["history"] or geometry["query"] != "full":
+            parser.error("--corridor-layout single requires current-frame corridor sampling with full query")
+        geometry["layout"] = "single"
     if args.sampling not in ("view", "corridor", "baseline"):
         parser.error("unknown geometry sampling mode")
     if phase == "train" and args.sampling == "baseline":
