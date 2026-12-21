@@ -11,6 +11,7 @@ from torch import nn
 
 from .adapters.etp_r1 import EdgeRuntime
 from .dune3d import Dune3D
+from .local_global import ARMS, LocalGlobalReadout
 from .geometry import FEATURE_SIZE, describe_single_corridor
 
 
@@ -76,7 +77,10 @@ def attach_move(trainer, geometry, state):
     device = next(net.parameters()).device
     with torch.random.fork_rng(devices=[]):
         dune = Dune3D(state["half_extents"].tolist()).to(device)
-        readout = MoveReadout().to(device)
+        arm = geometry["ablation"]
+        dual = arm in ARMS
+        readout = (LocalGlobalReadout(arm, net.vln_bert.config.hidden_size)
+                   if dual else MoveReadout()).to(device)
     dune.load_state_dict(state)
     dune.requires_grad_(False)
     net.edgegeo_dune = dune
@@ -106,6 +110,7 @@ def attach_move(trainer, geometry, state):
         raw = out["global_logits"].float()
         legal = kwargs["gmap_masks"] & ~kwargs["gmap_visited_masks"] & torch.isfinite(raw)
         deltas = []
+        components = []
         for i, (current, frame, _, landed, _) in enumerate(runtime.context):
             graph = trainer.gmaps[i]
             past = traveled.setdefault(graph, [])
@@ -127,13 +132,24 @@ def attach_move(trainer, geometry, state):
                     local = tokens[0, 0] * valid[0, 0]
                     history = proximity(endpoint, past) if use_map else 0.0
                     indices.append(j)
-                    features.append(torch.cat((local, local.new_tensor([history]))))
+                    features.append(local if dual else torch.cat((local, local.new_tensor([history]))))
                     runtime.counts["observed_edges"] += int(valid[0, 0])
                     runtime.counts["map_supported"] += int(history > 0)
             # At this decision, only previous execution can contribute evidence.
-            past.append(tuple(float(value) for value in landed))
+            if use_map:
+                past.append(tuple(float(value) for value in landed))
             row = raw.new_zeros(raw.size(1) - 1)
-            if indices:
+            if dual:
+                idx = torch.as_tensor(indices, device=raw.device, dtype=torch.long)
+                geo = torch.stack(features) if indices else raw.new_zeros((0, FEATURE_SIZE))
+                # indices are MOVE-relative. Graph index zero is reserved for STOP.
+                nodes = out["gmap_embeds"][i].index_select(0, idx + 1)
+                with torch.cuda.amp.autocast(enabled=False):
+                    local, task = readout(geo, nodes, kwargs["txt_embeds"][i], kwargs["txt_masks"][i])
+                row = row.index_add(0, idx, local + task)
+                if not readout.training:
+                    components.append((idx, local, task))
+            elif indices:
                 row = row.index_add(0, torch.as_tensor(indices, device=raw.device),
                                     readout(torch.stack(features)).float())
             deltas.append(row)
@@ -148,6 +164,8 @@ def attach_move(trainer, geometry, state):
             choice = native_choice
         if readout.training:
             out["edgegeo_train_logits"] = hybrid_scores(raw, adjusted, legal[:, 1:])
+        if dual and not readout.training:
+            out["edgegeo_components"] = components
         out["edgegeo_move_choice"] = choice
         runtime.counts["calls"] += 1
         runtime.counts["move_changes"] += int((choice != native_choice).sum())

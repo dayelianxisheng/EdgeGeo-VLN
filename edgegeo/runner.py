@@ -12,6 +12,7 @@ import torch
 
 from .adapters.etp_r1 import attach as attach_g3
 from .local_map import attach_move
+from .local_global import LocalGlobalReadout
 
 
 def attach(trainer, geometry, state, trace_path=None):
@@ -127,7 +128,11 @@ def train(trainer, args, settings):
             if settings["geometry"].get("layout") == "single":
                 valid.zero_()
                 valid[:, 0, 0] = True
-            if move_only:
+            if isinstance(branch, LocalGlobalReadout):
+                local, task = branch(tokens[:, 0, 0], nodes, words,
+                                     torch.ones(1, dtype=torch.bool, device=device))
+                assert not local.ne(0).any() and not task.ne(0).any(), "nonzero initial MOVE head"
+            elif move_only:
                 initial_scores = branch(torch.ones((2, FEATURE_SIZE + 1), device=device))
                 assert not initial_scores.any(), "zero-init adapter changed MOVE scores"
             else:
@@ -198,7 +203,9 @@ def train(trainer, args, settings):
                 if attributes:
                     row["fusion_grad_l1"] = sum(float(value.grad.detach().abs().sum())
                                                 for value in branch.parameters() if value.grad is not None)
-                    if move_only:
+                    if isinstance(branch, LocalGlobalReadout):
+                        row.update(branch.gradients())
+                    elif move_only:
                         grad = branch.output.weight.grad
                         row["map_gradient"] = float(grad[0, -1]) if grad is not None else 0.0
                     row["environment_count"] = len(state["episodes"])
@@ -290,6 +297,25 @@ def evaluate(trainer, args, ids, settings):
         def traced(*values, **kwargs):
             output = forward(*values, **kwargs)
             if kwargs.get("mode") == "navigation":
+                if "edgegeo_components" in output:
+                    episodes = trainer.envs.current_episodes()
+                    components = output["edgegeo_components"]
+                    if len(components) != len(episodes):
+                        raise RuntimeError("Planner batch and active episodes differ")
+                    with (args.output / "planner.jsonl").open("a") as file:
+                        for i, (indices, local, task) in enumerate(components):
+                            ids = kwargs["gmap_vp_ids"][i]
+                            raw = output["global_logits"][i].detach().float()
+                            base, choice = int(raw.argmax()), int(output["edgegeo_move_choice"][i])
+                            scores = torch.stack((raw[indices + 1], local, task), dim=1).tolist()
+                            direct = [{"id": ids[j + 1], "raw": r, "local": l, "global": g,
+                                       "adjusted": r + l + g}
+                                      for j, (r, l, g) in zip(indices.tolist(), scores)]
+                            record = {"episode_id": str(episodes[i].episode_id),
+                                      "native": ids[base] if base else "STOP",
+                                      "choice": ids[choice] if choice else "STOP", "direct": direct}
+                            file.write(json.dumps(record, allow_nan=False) + "\n")
+                    return output
                 logits = output["global_logits"][0]
                 adjusted = output.get("edgegeo_move_choice")
                 choice = int(logits.argmax() if adjusted is None else adjusted[0])
