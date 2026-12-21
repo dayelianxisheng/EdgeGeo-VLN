@@ -7,7 +7,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from edgegeo.dune3d import Dune3D
-from edgegeo.local_global import ARMS, LocalGlobalReadout
+from edgegeo.local_global import ALL_MOVES, ARMS, LocalGlobalReadout
 from edgegeo.local_map import attach_move
 from edgegeo.runner import validate_checkpoint
 
@@ -41,7 +41,7 @@ class ReadoutTest(unittest.TestCase):
         x, nodes, words = [torch.randn(*shape, requires_grad=True)
                            for shape in [(4, 51), (4, 768), (3, 768)]]
         mask = torch.tensor([1, 1, 0])
-        for arm, size in zip(ARMS, (51, 768, 819)):
+        for arm, size in zip(ARMS, (51, 768, 819, 819)):
             head = LocalGlobalReadout(arm, 768)
             self.assertEqual(sum(p.numel() for p in head.parameters()), size)
             l, g = head(x, nodes, words, mask)
@@ -94,6 +94,53 @@ class ReadoutTest(unittest.TestCase):
         self.assertEqual(indices.tolist(), [0,1])
         self.assertEqual(local.tolist(), [2.,4.])
         self.assertFalse(task.detach().ne(0).any())
+
+    @patch("edgegeo.local_map.describe_single_corridor", side_effect=corridor)
+    @patch("edgegeo.local_map.install_rollout")
+    @patch("edgegeo.local_map.EdgeRuntime")
+    def test_all_moves_only_global_can_score_indirect(self, runtime_cls, *_):
+        runtime = runtime_cls.return_value
+        runtime.counts = dict(candidate_edges=0, observed_edges=0, calls=0)
+        runtime.context = [("here", None, (), (0, 0, 0), 0)] * 4
+        net = Net()
+        trainer = Obj(policy=Obj(net=net), gmaps=[Graph() for _ in range(4)], _nav_gmap_variable=None)
+        _, head = attach_move(trainer, dict(ablation=ALL_MOVES, depth_stride=4),
+                              Dune3D([.1, .1, .7]).state_dict())
+        inf = float("inf")
+        # Indirect, direct, visited, padding. Last two rows lack any direct MOVE.
+        raw = torch.tensor([[0., 1., 2., -inf, -inf], [3., 1., 2., -inf, -inf],
+                            [0., 1., -inf, -inf, -inf], [1., -inf, -inf, -inf, -inf]])
+        nodes = torch.zeros(4, 5, 4)
+        nodes[:, 1, 0] = 1.
+        nodes[:, 3:] = float("nan")
+        batch = dict(mode="navigation", raw=raw, nodes=nodes,
+                     gmap_vp_ids=[[None, "remote", "b", "here", None]]*4,
+                     gmap_masks=torch.tensor([[1, 1, 1, 1, 0]]*4).bool(),
+                     gmap_visited_masks=torch.tensor([[0, 0, 0, 1, 0]]*4).bool(),
+                     txt_embeds=nodes[:, 1:2], txt_masks=torch.ones(4, 1).bool())
+        self.assertEqual(net(**batch)["edgegeo_move_choice"].tolist(), [2, 0, 1, 0])
+        with torch.no_grad():
+            head.local_head.weight[0, 0] = .25
+            head.global_head.weight[0, 0] = 1.
+        out = net(**batch)
+        self.assertEqual(out["edgegeo_move_choice"].tolist(), [1, 0, 1, 0])
+        scores = out["edgegeo_train_logits"]
+        self.assertTrue(torch.allclose(scores.softmax(1)[:, 0], raw.softmax(1)[:, 0]))
+        F.cross_entropy(scores, torch.tensor([1, 2, 1, 0])).backward()
+        self.assertTrue(all(torch.isfinite(p.grad).all() and p.grad.abs().sum() > 0
+                            for p in head.parameters()))
+        net.eval()
+        out = net(**batch)
+        self.assertEqual(out["edgegeo_direct_indices"], [[1], [1], [], []])
+        idx, local, task = out["edgegeo_components"][0]
+        self.assertEqual(idx.tolist(), [0, 1])
+        self.assertEqual(local.tolist(), [0., .5])
+        self.assertGreater(task[0].item(), 2.)
+        self.assertEqual(out["edgegeo_components"][2][0].tolist(), [0])
+        self.assertEqual(out["edgegeo_components"][3][0].numel(), 0)
+        with self.assertRaisesRegex(ValueError, "ablation"):
+            validate_checkpoint(dict(arm="corridor", geometry_ablation="move-lg-both"),
+                                dict(task="r2r", geometry=dict(ablation=ALL_MOVES)), "corridor")
 
     def test_checkpoint_arm(self):
         data = dict(arm="corridor", geometry_ablation=ARMS[0])

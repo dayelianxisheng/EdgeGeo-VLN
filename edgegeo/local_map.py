@@ -11,7 +11,7 @@ from torch import nn
 
 from .adapters.etp_r1 import EdgeRuntime
 from .dune3d import Dune3D
-from .local_global import ARMS, LocalGlobalReadout
+from .local_global import ALL_MOVES, ARMS, LocalGlobalReadout
 from .geometry import FEATURE_SIZE, describe_single_corridor
 
 
@@ -111,6 +111,7 @@ def attach_move(trainer, geometry, state):
         legal = kwargs["gmap_masks"] & ~kwargs["gmap_visited_masks"] & torch.isfinite(raw)
         deltas = []
         components = []
+        direct_indices = []
         for i, (current, frame, _, landed, _) in enumerate(runtime.context):
             graph = trainer.gmaps[i]
             past = traveled.setdefault(graph, [])
@@ -142,6 +143,15 @@ def attach_move(trainer, geometry, state):
             if dual:
                 idx = torch.as_tensor(indices, device=raw.device, dtype=torch.long)
                 geo = torch.stack(features) if indices else raw.new_zeros((0, FEATURE_SIZE))
+                if arm == ALL_MOVES:
+                    # Only the local head needs a currently observable corridor.
+                    # Its bias-free linear map is exactly zero on the other MOVEs.
+                    if not readout.training:
+                        direct_indices.append(indices)
+                    all_idx = legal[i, 1:].nonzero(as_tuple=False).flatten()
+                    aligned = geo.new_zeros((row.numel(), FEATURE_SIZE))
+                    geo = aligned.index_copy_(0, idx, geo).index_select(0, all_idx)
+                    idx = all_idx
                 # indices are MOVE-relative. Graph index zero is reserved for STOP.
                 nodes = out["gmap_embeds"][i].index_select(0, idx + 1)
                 with torch.cuda.amp.autocast(enabled=False):
@@ -166,6 +176,8 @@ def attach_move(trainer, geometry, state):
             out["edgegeo_train_logits"] = hybrid_scores(raw, adjusted, legal[:, 1:])
         if dual and not readout.training:
             out["edgegeo_components"] = components
+            if arm == ALL_MOVES:
+                out["edgegeo_direct_indices"] = direct_indices
         out["edgegeo_move_choice"] = choice
         runtime.counts["calls"] += 1
         runtime.counts["move_changes"] += int((choice != native_choice).sum())

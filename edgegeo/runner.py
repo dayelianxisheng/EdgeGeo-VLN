@@ -308,12 +308,20 @@ def evaluate(trainer, args, ids, settings):
                             raw = output["global_logits"][i].detach().float()
                             base, choice = int(raw.argmax()), int(output["edgegeo_move_choice"][i])
                             scores = torch.stack((raw[indices + 1], local, task), dim=1).tolist()
-                            direct = [{"id": ids[j + 1], "raw": r, "local": l, "global": g,
+                            moves = [{"id": ids[j + 1], "raw": r, "local": l, "global": g,
                                        "adjusted": r + l + g}
                                       for j, (r, l, g) in zip(indices.tolist(), scores)]
+                            direct = moves
+                            if "edgegeo_direct_indices" in output:
+                                observed = set(output["edgegeo_direct_indices"][i])
+                                direct, indirect = [], []
+                                for j, item in zip(indices.tolist(), moves):
+                                    (direct if j in observed else indirect).append(item)
                             record = {"episode_id": str(episodes[i].episode_id),
                                       "native": ids[base] if base else "STOP",
                                       "choice": ids[choice] if choice else "STOP", "direct": direct}
+                            if "edgegeo_direct_indices" in output:
+                                record["indirect"] = indirect
                             file.write(json.dumps(record, allow_nan=False) + "\n")
                     return output
                 logits = output["global_logits"][0]

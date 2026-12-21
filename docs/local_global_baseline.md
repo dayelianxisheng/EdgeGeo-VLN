@@ -49,3 +49,9 @@ python scripts/local_global_baseline.py unseen --root "$EDGEGEO_ETP_R1_ROOT" --o
 - 对同时成功的路线单独看长度，区分已有成功路线走得更短和成功集合变化。只看 SPL 无法得出局部路线已优化的结论。
 - 这一版的完整指令均值没有显式表达哪一句已完成，打分也没有预测不可见的门后结构。即便联合组更好，也可能来自 768 个额外参数。后续优先加入同参数只读图向量的对照，再按相同状态更换后半句做诊断。
 - 进度监控、地标分段、历史深度和主动回退均保留为后续独立消融，避免一次混入多种假设。
+
+## LG3-All 单变量改动
+
+用 `--geometry-ablation move-lg-both-all --corridor-layout single --geometry-query full` 分别调用 train.py 和 evaluate.py。沿用 LG3 的 819 个可训练参数、冻结范围和原生 STOP。对所有合法 MOVE 用完整指令和该节点的跨模态图向量打分。当前可取走廊的候选另加局部分数，其余候选的局部输入置零，无偏置读出保证局部增量严格为零。已访问、无效和 STOP 节点不参与新增打分。该版本必须独立微调，不加载 LG3 的适配器。原三组启动器保持原样。
+
+评估日志的 direct 保存当前走廊候选，indirect 保存其余合法 MOVE。用 scripts/lg_first_divergence.py 读取包含 local 和目标组的评估目录，按每条指令首次选择不同的候选分类。matched 要求该步主干首选相同、直连 ID 集合相同、直连原分最大差小于 0.001。相同动作 ID 前缀仍不能证明位姿相同。只用这些记录定位风险，比较 SR 和 SPL 必须用重新训练后的闭环结果。

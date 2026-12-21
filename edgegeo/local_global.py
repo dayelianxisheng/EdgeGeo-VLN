@@ -1,4 +1,4 @@
-"""Independent local and global residual scores on direct MOVE candidates."""
+"""Independent local and global residual scores on MOVE candidates."""
 
 import torch
 from torch import nn
@@ -7,7 +7,8 @@ from torch.nn import functional as F
 from .geometry import FEATURE_SIZE
 
 
-ARMS = ("move-lg-local", "move-lg-global", "move-lg-both")
+ALL_MOVES = "move-lg-both-all"
+ARMS = ("move-lg-local", "move-lg-global", "move-lg-both", ALL_MOVES)
 
 
 class LocalGlobalReadout(nn.Module):
