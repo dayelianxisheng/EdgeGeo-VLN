@@ -3,16 +3,54 @@
 import argparse
 from collections import defaultdict
 import json
+import math
 import os
 from pathlib import Path
 import shlex
+import shutil
 import subprocess
 import sys
 
 from geometry_ablation_report import compare, read
 
 REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO))
+
+from edgegeo.io import sha256, write_json
+from edgegeo.settings import resolve
+
 ARMS = ("local", "global", "both")
+
+
+def check_stock(result_path, settings_path, expected_settings, entries):
+    if read(settings_path) != expected_settings:
+        raise ValueError(f"Original R1 settings differ from the evaluated protocol: {settings_path}")
+    rows = read(result_path)
+    if set(rows) != {str(row["episode_id"]) for row in entries}:
+        raise ValueError(f"Original R1 episode IDs differ from the evaluation manifest: {result_path}")
+    for episode, metrics in rows.items():
+        if (metrics["success"] not in (0, 1) or not 0 <= metrics["spl"] <= metrics["success"]
+                or not math.isfinite(metrics["path_length"]) or metrics["path_length"] < 0):
+            raise ValueError(f"Invalid original R1 metrics for episode {episode}: {result_path}")
+
+
+def store_stock(folder, result_path, settings_path, manifest_path, episodes):
+    result = folder / "results" / "stats_ep_ckpt_0_reused.json"
+    result.parent.mkdir(parents=True)
+    shutil.copyfile(result_path, result)
+    shutil.copyfile(settings_path, folder / "settings.json")
+    write_json(folder / "status.json", {
+        "status": "complete",
+        "episodes": episodes,
+        "result_json": str(result),
+        "reused": True,
+        "source": {
+            name: {"path": str(path), "sha256": sha256(path)}
+            for name, path in (
+                ("results", result_path), ("settings", settings_path), ("manifest", manifest_path)
+            )
+        },
+    })
 
 
 def report(folder, entries, training, steps):
@@ -25,12 +63,15 @@ def report(folder, entries, training, steps):
         run = folder / arm
         path, = (run / "results").glob("stats_ep_ckpt_0_*.json")
         rows = read(path)
-        if set(rows) != set(keys) or read(run / "status.json")["status"] != "complete":
+        eval_status = read(run / "status.json")
+        if set(rows) != set(keys) or eval_status["status"] != "complete":
             raise ValueError(f"Incomplete evaluation in {run}")
         raw[arm] = rows
         metrics[arm] = {field: 100 * sum(rows[k][field] for k in keys) / len(keys)
                         for field in ("success", "spl")}
         if arm == "stock":
+            if eval_status.get("reused"):
+                metrics[arm]["reused_source"] = eval_status["source"]
             continue
         source = training / arm
         status = read(source / "status.json")
@@ -82,7 +123,8 @@ def main():
     for path in (train, train_cfg, eval_cfg, manifest, dune):
         if not path.is_file():
             raise FileNotFoundError(path)
-    entries = read(manifest)["episodes"]
+    eval_manifest = read(manifest)
+    entries = eval_manifest["episodes"]
     train_entries = read(train)["episodes"]
     for rows, count in [(entries, {"smoke":8, "dev":200, "unseen":1839}[stage]), (train_entries,9738)]:
         if len(rows) != count or len({str(r["episode_id"]) for r in rows}) != count:
@@ -90,6 +132,21 @@ def main():
     routes = lambda rows: {(r["scene"], r["trajectory"]) for r in rows}
     if routes(entries) & routes(train_entries):
         raise ValueError("Train/evaluation reference trajectory overlap")
+    stock = None
+    if stage != "smoke":
+        expected = resolve(eval_cfg, root, sampling="baseline")
+        if eval_manifest["split"] != expected["split"]:
+            raise ValueError("Evaluation manifest split differs from the evaluation settings")
+        if stage == "dev":
+            directory = seen / "eval-stock"
+            status = read(directory / "status.json")
+            if status["status"] != "complete" or status["episodes"] != len(entries):
+                raise ValueError("Exp204 original R1 development evaluation is incomplete")
+            stock = (directory / "results/stats_ep_ckpt_0_val_seen_r0_w1.json",
+                     directory / "settings.json")
+        else:
+            stock = (unseen / "stock.json", unseen / "stock.settings.json")
+        check_stock(*stock, expected, entries)
     steps, warmup = (2, 1) if stage == "smoke" else (200, 20)
     training = out / ("smoke" if stage == "smoke" else "dev") / "train"
     folder = out / stage / "eval"
@@ -121,7 +178,12 @@ def main():
         for arm in ARMS:
             run("train.py", train_cfg, train, training / arm, flags(arm) +
                 ["--iterations",steps,"--warmup",warmup,"--envs",8,"--dune-checkpoint",dune])
-    run("evaluate.py", eval_cfg, manifest, folder / "stock", ["--sampling","baseline"])
+    if stock is None:
+        run("evaluate.py", eval_cfg, manifest, folder / "stock", ["--sampling","baseline"])
+    else:
+        print(f"Reuse original ETP-R1 results from {stock[0]}", flush=True)
+        if a.execute:
+            store_stock(folder / "stock", *stock, manifest, len(entries))
     for arm in ARMS:
         run("evaluate.py", eval_cfg, manifest, folder / arm, flags(arm) +
             ["--checkpoint",training / arm / f"adapter.step{steps}.pt"])

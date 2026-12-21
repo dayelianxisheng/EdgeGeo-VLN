@@ -7,10 +7,33 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from local_global_baseline import report
+from local_global_baseline import check_stock, report, store_stock
 
 
 class PairingTest(unittest.TestCase):
+    def test_reuse_original_results(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            entries = [dict(episode_id="1", scene="A", trajectory="1")]
+            result = root / "original.json"
+            result.write_text('{"1":{"success":1,"spl":0.8,"path_length":4}}\n')
+            settings = root / "settings.json"
+            config = {"split": "val_seen", "seed": 20261118}
+            settings.write_text(json.dumps(config))
+            manifest = root / "dev.manifest.json"
+            manifest.write_text(json.dumps({"split": "val_seen", "episodes": entries}))
+            check_stock(result, settings, config, entries)
+            stock = root / "eval" / "stock"
+            store_stock(stock, result, settings, manifest, len(entries))
+            status = json.loads((stock / "status.json").read_text())
+            self.assertTrue(status["reused"])
+            self.assertEqual(Path(status["result_json"]).read_bytes(), result.read_bytes())
+            self.assertEqual(set(status["source"]), {"results", "settings", "manifest"})
+            with self.assertRaisesRegex(ValueError, "settings differ"):
+                check_stock(result, settings, dict(config, seed=9), entries)
+            with self.assertRaisesRegex(ValueError, "episode IDs differ"):
+                check_stock(result, settings, config, [dict(entries[0], episode_id="2")])
+
     def test_pairing_and_order(self):
         entries = [dict(episode_id=k, scene="A", trajectory=k) for k in ["1","2"]]
         with tempfile.TemporaryDirectory() as temp:
