@@ -10,7 +10,14 @@ import types
 
 import torch
 
-from .adapters.etp_r1 import attach
+from .adapters.etp_r1 import attach as attach_g3
+from .local_map import attach_move
+
+
+def attach(trainer, geometry, state, trace_path=None):
+    if geometry.get("ablation", "").startswith("move-"):
+        return attach_move(trainer, geometry, state)
+    return attach_g3(trainer, geometry, state, trace_path)
 from .geometry import FEATURE_SIZE, SEGMENTS, SOURCES
 from .io import load_weights, write_json
 
@@ -59,7 +66,7 @@ def apply_allocator_limit():
 
 
 def parameters(encoder, branch):
-    return [(f"dune.{key}", p) for key, p in encoder.named_parameters()] + [
+    return [(f"dune.{key}", p) for key, p in encoder.named_parameters() if p.requires_grad] + [
         (f"fusion.{key}", p) for key, p in branch.named_parameters()
     ]
 
@@ -103,7 +110,8 @@ def train(trainer, args, settings):
         frozen_versions = [(tensor, tensor._version) for tensor in tensors]
         encoder, branch = attach(trainer, settings["geometry"], initial_dune_state if resume is None else resume["dune"])
         track_episode(trainer, state)
-        encoder.requires_grad_(True)
+        move_only = settings["geometry"].get("ablation", "").startswith("move-")
+        encoder.requires_grad_(not move_only)
         branch.requires_grad_(True)
         named = parameters(encoder, branch)
         trainable_ids = {id(param) for _, param in named}
@@ -119,8 +127,13 @@ def train(trainer, args, settings):
             if settings["geometry"].get("layout") == "single":
                 valid.zero_()
                 valid[:, 0, 0] = True
-            delta, _ = branch(nodes, words, torch.ones(1, dtype=torch.bool, device=device), tokens, valid)
-            assert torch.equal(nodes + delta, nodes), "zero-init adapter changed candidate features"
+            if move_only:
+                initial_scores = branch(torch.ones((2, FEATURE_SIZE + 1), device=device))
+                assert not initial_scores.any(), "zero-init adapter changed MOVE scores"
+            else:
+                delta, _ = branch(nodes, words, torch.ones(1, dtype=torch.bool, device=device), tokens, valid)
+                assert torch.equal(nodes + delta, nodes), "zero-init adapter changed candidate features"
+
 
         def train_mode(mode=True):
             native_train_mode(False)
@@ -185,6 +198,9 @@ def train(trainer, args, settings):
                 if attributes:
                     row["fusion_grad_l1"] = sum(float(value.grad.detach().abs().sum())
                                                 for value in branch.parameters() if value.grad is not None)
+                    if move_only:
+                        grad = branch.output.weight.grad
+                        row["map_gradient"] = float(grad[0, -1]) if grad is not None else 0.0
                     row["environment_count"] = len(state["episodes"])
                     row["gradient_accumulation"] = 1
                 if hasattr(branch, "progress"):
@@ -275,7 +291,8 @@ def evaluate(trainer, args, ids, settings):
             output = forward(*values, **kwargs)
             if kwargs.get("mode") == "navigation":
                 logits = output["global_logits"][0]
-                choice = int(logits.argmax())
+                adjusted = output.get("edgegeo_move_choice")
+                choice = int(logits.argmax() if adjusted is None else adjusted[0])
                 candidates = kwargs["gmap_vp_ids"][0]
                 action = candidates[choice] if choice else "STOP"
                 with (args.output / "planner.jsonl").open("a") as file:
