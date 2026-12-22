@@ -5,11 +5,12 @@ from torch import nn
 from torch.nn import functional as F
 
 from .geometry import FEATURE_SIZE
+from .ige import IGE, InstructionPool
 from .lg1 import LG1, POSITION, POSITION_FOV, transform
 
 
 ALL_MOVES = "move-lg-both-all"
-ARMS = ("move-lg-local", "move-lg-global", "move-lg-both", ALL_MOVES) + LG1
+ARMS = ("move-lg-local", "move-lg-global", "move-lg-both", ALL_MOVES) + LG1 + IGE
 
 
 class LocalGlobalReadout(nn.Module):
@@ -26,18 +27,25 @@ class LocalGlobalReadout(nn.Module):
         self.hidden = hidden
         self.arm = arm
         self.size = FEATURE_SIZE + (5 if arm in (POSITION, POSITION_FOV) else 0)
-        self.local_head = None if arm == "move-lg-global" else nn.Linear(self.size, 1, bias=False)
-        self.global_head = None if arm in ("move-lg-local",) + LG1 else nn.Linear(hidden, 1, bias=False)
+        self.local_head = None if arm == "move-lg-global" else nn.Linear(self.size + (8 if arm in IGE else 0), 1, bias=False)
+        self.global_head = None if arm in ("move-lg-local",) + LG1 + IGE else nn.Linear(hidden, 1, bias=False)
         for param in self.parameters():
             nn.init.zeros_(param)
+        if arm in IGE:
+            self.pool = InstructionPool(hidden)
 
-    def forward(self, geometry, nodes, words, mask):
+    def forward(self, geometry, nodes, words, mask, bank=None):
         """One graph: [edges,51 or 56], [edges,D], [tokens,D], [tokens]."""
         if nodes.shape != (geometry.size(0), self.hidden) or words.shape != (mask.numel(), self.hidden):
             raise ValueError("Inconsistent ETP-R1 graph/text dimensions")
         zero = geometry.new_zeros(geometry.size(0), dtype=torch.float32)
         local, task = zero, zero
-        if self.local_head is not None:
+        if self.arm in IGE:
+            if bank is None:
+                raise ValueError("IGE requires point-level evidence")
+            pooled = self.pool(self.arm, geometry.detach().float(), bank, words, mask, nodes)
+            local = self.local_head(pooled).squeeze(-1).float()
+        elif self.local_head is not None:
             local = self.local_head(transform(geometry.detach().float(), self.arm)).squeeze(-1).float()
         if self.global_head is not None:
             valid = mask.bool().reshape(-1, 1)
@@ -51,4 +59,4 @@ class LocalGlobalReadout(nn.Module):
     def gradients(self):
         return {name + "_grad_l1": float(head.weight.grad.detach().abs().sum())
                 if head.weight.grad is not None else 0.0
-                for name, head in self.named_children()}
+                for name, head in self.named_modules() if isinstance(head, nn.Linear)}

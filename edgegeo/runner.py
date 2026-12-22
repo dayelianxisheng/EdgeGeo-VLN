@@ -13,6 +13,7 @@ import torch
 from .adapters.etp_r1 import attach as attach_g3
 from .local_map import attach_move
 from .local_global import LocalGlobalReadout
+from .ige import IGE, POINT_DIM, MAX_POINTS
 
 
 def attach(trainer, geometry, state, trace_path=None):
@@ -129,8 +130,9 @@ def train(trainer, args, settings):
                 valid.zero_()
                 valid[:, 0, 0] = True
             if isinstance(branch, LocalGlobalReadout):
+                bank = tokens.new_ones((2, MAX_POINTS, POINT_DIM+1)) if branch.arm in IGE else None
                 local, task = branch(tokens.new_ones((2, branch.size)), nodes, words,
-                                     torch.ones(1, dtype=torch.bool, device=device))
+                                     torch.ones(1, dtype=torch.bool, device=device), bank)
                 assert not local.ne(0).any() and not task.ne(0).any(), "nonzero initial MOVE head"
             elif move_only:
                 initial_scores = branch(torch.ones((2, FEATURE_SIZE + 1), device=device))
@@ -322,6 +324,10 @@ def evaluate(trainer, args, ids, settings):
                                       "choice": ids[choice] if choice else "STOP", "direct": direct}
                             if "edgegeo_direct_indices" in output:
                                 record["indirect"] = indirect
+                            if "ige_swap" in output and output["ige_swap"][i] is not None:
+                                j, probe = output["ige_swap"][i]
+                                record["swap_id"] = str(episodes[j].episode_id)
+                                record["swap_local"] = probe.tolist()
                             file.write(json.dumps(record, allow_nan=False) + "\n")
                     return output
                 logits = output["global_logits"][0]

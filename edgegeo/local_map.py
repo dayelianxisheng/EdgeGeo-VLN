@@ -11,6 +11,7 @@ from torch import nn
 
 from .adapters.etp_r1 import EdgeRuntime
 from .dune3d import Dune3D
+from .ige import IGE, POINT_DIM, MAX_POINTS
 from .lg1 import LG1, POSITION, POSITION_FOV, direct_group
 from .local_global import ALL_MOVES, ARMS, LocalGlobalReadout
 from .geometry import FEATURE_SIZE, describe_single_corridor
@@ -113,11 +114,13 @@ def attach_move(trainer, geometry, state):
         deltas = []
         components = []
         direct_indices = []
-        direct = torch.zeros_like(legal[:, 1:]) if arm in LG1 else None
+        swaps = []
+        direct = torch.zeros_like(legal[:, 1:]) if arm in LG1 + IGE else None
         for i, (current, frame, _, landed, _) in enumerate(runtime.context):
             graph = trainer.gmaps[i]
             past = traveled.setdefault(graph, [])
             indices, features = [], []
+            bank = [] if arm in IGE else None
             with torch.no_grad(), torch.cuda.amp.autocast(enabled=False):
                 for j in legal[i, 1:].nonzero(as_tuple=False).flatten().tolist():
                     index = j + 1
@@ -131,7 +134,7 @@ def attach_move(trainer, geometry, state):
                     tokens, valid = describe_single_corridor(
                         graph.node_pos[front], endpoint, frame, (), dune,
                         corridor_only=True, counts=runtime.counts, with_position=arm in (POSITION, POSITION_FOV),
-                        fov_prefix=arm == POSITION_FOV,
+                        fov_prefix=arm == POSITION_FOV, point_bank=bank, bank_arm=arm,
                     )
                     local = tokens[0, 0] * valid[0, 0]
                     history = proximity(endpoint, past) if use_map else 0.0
@@ -160,7 +163,17 @@ def attach_move(trainer, geometry, state):
                 # indices are MOVE-relative. Graph index zero is reserved for STOP.
                 nodes = out["gmap_embeds"][i].index_select(0, idx + 1)
                 with torch.cuda.amp.autocast(enabled=False):
-                    local, task = readout(geo, nodes, kwargs["txt_embeds"][i], kwargs["txt_masks"][i])
+                    if arm in IGE:
+                        bank = torch.stack(bank) if bank else raw.new_zeros((0, MAX_POINTS, POINT_DIM+1))
+                        nodes = kwargs["gmap_img_fts"][i].index_select(0, idx + 1)
+                    local, task = readout(geo, nodes, kwargs["txt_embeds"][i], kwargs["txt_masks"][i], bank)
+                    if arm in IGE and not readout.training:
+                        j = (i + 1) % len(runtime.context)
+                        if i == j:
+                            swaps.append(None)
+                        else:
+                            probe, _ = readout(geo, nodes, kwargs["txt_embeds"][j], kwargs["txt_masks"][j], bank)
+                            swaps.append((j, probe))
                 row = row.index_add(0, idx, local + task)
                 if not readout.training:
                     components.append((idx, local, task))
@@ -182,6 +195,8 @@ def attach_move(trainer, geometry, state):
             out["edgegeo_train_logits"] = hybrid_scores(raw, adjusted, allowed)
         if dual and not readout.training:
             out["edgegeo_components"] = components
+            if arm in IGE:
+                out["ige_swap"] = swaps
             if arm == ALL_MOVES:
                 out["edgegeo_direct_indices"] = direct_indices
         out["edgegeo_move_choice"] = choice

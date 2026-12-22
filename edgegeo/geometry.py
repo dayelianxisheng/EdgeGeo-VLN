@@ -155,7 +155,7 @@ def describe_edge(start, end, current, history, dune, max_points=32, corridor_on
 
 
 def describe_single_corridor(start, end, current, history, dune, max_points=32,
-                             corridor_only=None, counts=None, with_position=False, fov_prefix=False):
+                             corridor_only=None, counts=None, with_position=False, fov_prefix=False, point_bank=None, bank_arm=None):
     """Use one token for one current-view swept corridor."""
     if history or corridor_only is not True:
         raise ValueError("The single-corridor audit requires current-view corridor sampling.")
@@ -165,6 +165,9 @@ def describe_single_corridor(start, end, current, history, dune, max_points=32,
     delta = current.points.new_tensor(end) - origin
     delta[1] = 0
     length = delta.norm()
+    if point_bank is not None:
+        from .ige import evidence, MAX_POINTS, POINT_DIM
+        point_bank.append(current.points.new_zeros(MAX_POINTS, POINT_DIM + 1))
     if length <= .05:
         return tokens, valid
 
@@ -198,8 +201,12 @@ def describe_single_corridor(start, end, current, history, dune, max_points=32,
     valid[0, 0] = count > 0 or coverage > 0
     if count:
         nearest = (relative.abs() - dune.half_extents).clamp_min(0).norm(dim=-1)
-        picked = relative[nearest.topk(min(count, max_points * SEGMENTS), largest=False).indices]
+        chosen = nearest.topk(min(count, max_points * SEGMENTS), largest=False).indices
+        picked = relative[chosen]
         encoded = dune(picked)
+        if point_bank is not None:
+            point_bank[-1] = evidence(bank_arm, encoded["features"], chosen, along, lateral[keep],
+                                      length, corridor, direction, current, visible)
         tokens[0, 0, :45] = encoded["features"].mean(0)
         tokens[0, 0, 45] = encoded["distance"].min()
         tokens[0, 0, 46] = encoded["distance"].mean()
