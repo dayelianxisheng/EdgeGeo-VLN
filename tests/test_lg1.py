@@ -37,7 +37,7 @@ class LG1Test(unittest.TestCase):
             self.assertEqual(sum(p.numel() for p in net.parameters()),n)
             geo=torch.rand(3,n)
             l,g=net(geo,torch.rand(3,4),torch.rand(3,4),torch.ones(3))
-            self.assertFalse(l.any() or g.any())
+            self.assertFalse(l.detach().ne(0).any() or g.detach().ne(0).any())
             l[0].backward()
             self.assertTrue(net.local_head.weight.grad.abs().sum()>0)
 
