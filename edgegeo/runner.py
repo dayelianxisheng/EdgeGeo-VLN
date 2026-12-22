@@ -129,7 +129,7 @@ def train(trainer, args, settings):
                 valid.zero_()
                 valid[:, 0, 0] = True
             if isinstance(branch, LocalGlobalReadout):
-                local, task = branch(tokens[:, 0, 0], nodes, words,
+                local, task = branch(tokens.new_ones((2, branch.size)), nodes, words,
                                      torch.ones(1, dtype=torch.bool, device=device))
                 assert not local.ne(0).any() and not task.ne(0).any(), "nonzero initial MOVE head"
             elif move_only:

@@ -5,10 +5,11 @@ from torch import nn
 from torch.nn import functional as F
 
 from .geometry import FEATURE_SIZE
+from .lg1 import LG1, POSITION, transform
 
 
 ALL_MOVES = "move-lg-both-all"
-ARMS = ("move-lg-local", "move-lg-global", "move-lg-both", ALL_MOVES)
+ARMS = ("move-lg-local", "move-lg-global", "move-lg-both", ALL_MOVES) + LG1
 
 
 class LocalGlobalReadout(nn.Module):
@@ -23,19 +24,21 @@ class LocalGlobalReadout(nn.Module):
         if arm not in ARMS:
             raise ValueError(arm)
         self.hidden = hidden
-        self.local_head = None if arm == "move-lg-global" else nn.Linear(FEATURE_SIZE, 1, bias=False)
-        self.global_head = None if arm == "move-lg-local" else nn.Linear(hidden, 1, bias=False)
+        self.arm = arm
+        self.size = FEATURE_SIZE + (5 if arm == POSITION else 0)
+        self.local_head = None if arm == "move-lg-global" else nn.Linear(self.size, 1, bias=False)
+        self.global_head = None if arm in ("move-lg-local",) + LG1 else nn.Linear(hidden, 1, bias=False)
         for param in self.parameters():
             nn.init.zeros_(param)
 
     def forward(self, geometry, nodes, words, mask):
-        """One graph: [edges,51], [edges,D], [tokens,D], [tokens]."""
+        """One graph: [edges,51 or 56], [edges,D], [tokens,D], [tokens]."""
         if nodes.shape != (geometry.size(0), self.hidden) or words.shape != (mask.numel(), self.hidden):
             raise ValueError("Inconsistent ETP-R1 graph/text dimensions")
         zero = geometry.new_zeros(geometry.size(0), dtype=torch.float32)
         local, task = zero, zero
         if self.local_head is not None:
-            local = self.local_head(geometry.detach().float()).squeeze(-1).float()
+            local = self.local_head(transform(geometry.detach().float(), self.arm)).squeeze(-1).float()
         if self.global_head is not None:
             valid = mask.bool().reshape(-1, 1)
             # Exclude padding even when padded embeddings contain NaNs.

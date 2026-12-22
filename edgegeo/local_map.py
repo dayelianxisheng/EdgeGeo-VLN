@@ -11,6 +11,7 @@ from torch import nn
 
 from .adapters.etp_r1 import EdgeRuntime
 from .dune3d import Dune3D
+from .lg1 import LG1, POSITION, direct_group
 from .local_global import ALL_MOVES, ARMS, LocalGlobalReadout
 from .geometry import FEATURE_SIZE, describe_single_corridor
 
@@ -112,6 +113,7 @@ def attach_move(trainer, geometry, state):
         deltas = []
         components = []
         direct_indices = []
+        direct = torch.zeros_like(legal[:, 1:]) if arm in LG1 else None
         for i, (current, frame, _, landed, _) in enumerate(runtime.context):
             graph = trainer.gmaps[i]
             past = traveled.setdefault(graph, [])
@@ -128,7 +130,7 @@ def attach_move(trainer, geometry, state):
                     endpoint = graph.ghost_aug_pos[ghost]
                     tokens, valid = describe_single_corridor(
                         graph.node_pos[front], endpoint, frame, (), dune,
-                        corridor_only=True, counts=runtime.counts,
+                        corridor_only=True, counts=runtime.counts, with_position=arm == POSITION,
                     )
                     local = tokens[0, 0] * valid[0, 0]
                     history = proximity(endpoint, past) if use_map else 0.0
@@ -142,7 +144,9 @@ def attach_move(trainer, geometry, state):
             row = raw.new_zeros(raw.size(1) - 1)
             if dual:
                 idx = torch.as_tensor(indices, device=raw.device, dtype=torch.long)
-                geo = torch.stack(features) if indices else raw.new_zeros((0, FEATURE_SIZE))
+                geo = torch.stack(features) if indices else raw.new_zeros((0, readout.size))
+                if direct is not None:
+                    direct[i, idx] = True
                 if arm == ALL_MOVES:
                     # Only the local head needs a currently observable corridor.
                     # Its bias-free linear map is exactly zero on the other MOVEs.
@@ -167,13 +171,14 @@ def attach_move(trainer, geometry, state):
 
         adjusted = raw[:, 1:] + torch.stack(deltas)
         native_choice = raw.argmax(dim=1)
+        allowed = direct_group(raw, direct) if direct is not None else legal[:, 1:]
         if adjusted.size(1):
-            proposed = adjusted.masked_fill(~legal[:, 1:], float("-inf")).argmax(dim=1) + 1
-            choice = torch.where(native_choice == 0, native_choice, proposed)
+            proposed = adjusted.masked_fill(~allowed, float("-inf")).argmax(dim=1) + 1
+            choice = torch.where((native_choice == 0) | ~allowed.any(1), native_choice, proposed)
         else:
             choice = native_choice
         if readout.training:
-            out["edgegeo_train_logits"] = hybrid_scores(raw, adjusted, legal[:, 1:])
+            out["edgegeo_train_logits"] = hybrid_scores(raw, adjusted, allowed)
         if dual and not readout.training:
             out["edgegeo_components"] = components
             if arm == ALL_MOVES:

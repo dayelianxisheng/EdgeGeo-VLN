@@ -154,11 +154,11 @@ def describe_edge(start, end, current, history, dune, max_points=32, corridor_on
 
 
 def describe_single_corridor(start, end, current, history, dune, max_points=32,
-                             corridor_only=None, counts=None):
+                             corridor_only=None, counts=None, with_position=False):
     """Use one token for one current-view swept corridor."""
     if history or corridor_only is not True:
         raise ValueError("The single-corridor audit requires current-view corridor sampling.")
-    tokens = current.points.new_zeros(SOURCES, SEGMENTS, FEATURE_SIZE)
+    tokens = current.points.new_zeros(SOURCES, SEGMENTS, FEATURE_SIZE + (5 if with_position else 0))
     valid = torch.zeros((SOURCES, SEGMENTS), device=tokens.device, dtype=torch.bool)
     origin = current.points.new_tensor(start)
     delta = current.points.new_tensor(end) - origin
@@ -177,7 +177,8 @@ def describe_single_corridor(start, end, current, history, dune, max_points=32,
     rays[:, 1] += half_height
 
     view = int((current.forward @ direction).argmax())
-    coverage = current.visibility(rays, view=view).float().mean()
+    visible = current.visibility(rays, view=view)
+    coverage = visible.float().mean()
     points = current.points[current.point_views == view] - origin
     along, lateral = points @ direction, points @ right
     height = points[:, 1] - half_height
@@ -201,4 +202,8 @@ def describe_single_corridor(start, end, current, history, dune, max_points=32,
         if counts is not None:
             counts["outside_samples"] += (picked[:, 1].abs() > corridor).sum()
             counts["sampled_points"] += len(picked)
+    if with_position:
+        from .lg1 import position_features
+        tokens[0, 0, FEATURE_SIZE:] = position_features(
+            along, lateral[keep], nearest if count else along, length, corridor, visible)
     return tokens, valid
