@@ -1,8 +1,8 @@
 """Local-only reranking experiments. No state, future observations or goal labels."""
 import torch
 
-LG1 = tuple('move-lg1-' + arm for arm in 'abcd')
-RELATIVE, CONFIDENCE, POSITION = LG1[1:]
+LG1 = tuple('move-lg1-' + arm for arm in ('a', 'b', 'c', 'd', 'd2'))
+RELATIVE, CONFIDENCE, POSITION, POSITION_FOV = LG1[1:]
 
 
 def transform(x, arm):
@@ -31,12 +31,20 @@ def direct_group(raw, direct):
     return direct & eligible.gather(1, native[:, None])
 
 
-def position_features(along, lateral, clear, length, width, visible):
+def position_features(along, lateral, clear, length, width, visible, in_view=None):
     """Normalized locations and a signed change in observed corridor width."""
     out = visible.new_zeros(5, dtype=torch.float32)
     # Leading visible interval among nine stations, at least two of three rays.
     seen = (visible.reshape(9, 3).sum(1) >= 2).float()
-    out[3] = seen.cumprod(0).mean()
+    if in_view is None:
+        out[3] = seen.cumprod(0).mean()
+    else:
+        # Skip only the initial blind zone. A missing or blocked depth *in*
+        # the FOV must break the run, even if a farther station is visible.
+        projectable = in_view.reshape(9, 3).sum(1) >= 2
+        started = projectable.long().cumsum(0) > 0
+        prefix = torch.where(started, seen, torch.ones_like(seen)).cumprod(0)
+        out[3] = (prefix * started.float()).mean()
     if not along.numel():
         return out
     t = (along / length).clamp(0, 1)

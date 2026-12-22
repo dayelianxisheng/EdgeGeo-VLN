@@ -11,7 +11,7 @@ from torch import nn
 
 from .adapters.etp_r1 import EdgeRuntime
 from .dune3d import Dune3D
-from .lg1 import LG1, POSITION, direct_group
+from .lg1 import LG1, POSITION, POSITION_FOV, direct_group
 from .local_global import ALL_MOVES, ARMS, LocalGlobalReadout
 from .geometry import FEATURE_SIZE, describe_single_corridor
 
@@ -130,7 +130,8 @@ def attach_move(trainer, geometry, state):
                     endpoint = graph.ghost_aug_pos[ghost]
                     tokens, valid = describe_single_corridor(
                         graph.node_pos[front], endpoint, frame, (), dune,
-                        corridor_only=True, counts=runtime.counts, with_position=arm == POSITION,
+                        corridor_only=True, counts=runtime.counts, with_position=arm in (POSITION, POSITION_FOV),
+                        fov_prefix=arm == POSITION_FOV,
                     )
                     local = tokens[0, 0] * valid[0, 0]
                     history = proximity(endpoint, past) if use_map else 0.0

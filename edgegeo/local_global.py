@@ -5,7 +5,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from .geometry import FEATURE_SIZE
-from .lg1 import LG1, POSITION, transform
+from .lg1 import LG1, POSITION, POSITION_FOV, transform
 
 
 ALL_MOVES = "move-lg-both-all"
@@ -25,7 +25,7 @@ class LocalGlobalReadout(nn.Module):
             raise ValueError(arm)
         self.hidden = hidden
         self.arm = arm
-        self.size = FEATURE_SIZE + (5 if arm == POSITION else 0)
+        self.size = FEATURE_SIZE + (5 if arm in (POSITION, POSITION_FOV) else 0)
         self.local_head = None if arm == "move-lg-global" else nn.Linear(self.size, 1, bias=False)
         self.global_head = None if arm in ("move-lg-local",) + LG1 else nn.Linear(hidden, 1, bias=False)
         for param in self.parameters():

@@ -53,7 +53,7 @@ class DepthFrame:
         self.points = world[finite]
         self.point_views = torch.arange(views, device=depth.device)[:, None, None].expand_as(axial)[finite]
 
-    def visibility(self, points, tolerance=0.06, view=None):
+    def visibility(self, points, tolerance=0.06, view=None, return_fov=False):
         """Test whether a sample is observed up to the first measured surface."""
         relative = points - self.origin
         right, forward, depth = self.right, self.forward, self.depth
@@ -69,7 +69,8 @@ class DepthFrame:
                    & (v >= 0) & (v < self.height))
         indices = torch.arange(depth.size(0), device=points.device)
         measured = depth[indices, v.clamp(0, self.height - 1), u.clamp(0, self.width - 1)]
-        return (in_view & (axial <= measured + tolerance)).any(dim=-1)
+        visible = (in_view & (axial <= measured + tolerance)).any(dim=-1)
+        return (visible, in_view.any(dim=-1)) if return_fov else visible
 
 
 @torch.no_grad()
@@ -154,7 +155,7 @@ def describe_edge(start, end, current, history, dune, max_points=32, corridor_on
 
 
 def describe_single_corridor(start, end, current, history, dune, max_points=32,
-                             corridor_only=None, counts=None, with_position=False):
+                             corridor_only=None, counts=None, with_position=False, fov_prefix=False):
     """Use one token for one current-view swept corridor."""
     if history or corridor_only is not True:
         raise ValueError("The single-corridor audit requires current-view corridor sampling.")
@@ -177,7 +178,11 @@ def describe_single_corridor(start, end, current, history, dune, max_points=32,
     rays[:, 1] += half_height
 
     view = int((current.forward @ direction).argmax())
-    visible = current.visibility(rays, view=view)
+    in_view = None
+    if fov_prefix:
+        visible, in_view = current.visibility(rays, view=view, return_fov=True)
+    else:
+        visible = current.visibility(rays, view=view)
     coverage = visible.float().mean()
     points = current.points[current.point_views == view] - origin
     along, lateral = points @ direction, points @ right
@@ -205,5 +210,5 @@ def describe_single_corridor(start, end, current, history, dune, max_points=32,
     if with_position:
         from .lg1 import position_features
         tokens[0, 0, FEATURE_SIZE:] = position_features(
-            along, lateral[keep], nearest if count else along, length, corridor, visible)
+            along, lateral[keep], nearest if count else along, length, corridor, visible, in_view)
     return tokens, valid

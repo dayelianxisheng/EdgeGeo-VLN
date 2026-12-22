@@ -32,7 +32,7 @@ class LG1Test(unittest.TestCase):
         self.assertTrue(torch.isfinite(transform(x*0,RELATIVE)).all())
 
     def test_zero_and_grad(self):
-        for arm,n in zip(LG1,(51,51,51,56)):
+        for arm,n in zip(LG1,(51,51,51,56,56)):
             net=LocalGlobalReadout(arm,4)
             self.assertEqual(sum(p.numel() for p in net.parameters()),n)
             geo=torch.rand(3,n)
@@ -58,3 +58,25 @@ class LG1Test(unittest.TestCase):
         x=describe_single_corridor(*args,corridor_only=True,with_position=True)[0]
         self.assertTrue(torch.isfinite(x).all())
         self.assertEqual(x[0,0,54],1.)
+
+    def test_skip_only_initial_blind_zone(self):
+        from edgegeo.geometry import DepthFrame
+        f=DepthFrame(torch.full((1,256,256),.9),[0.,0.,0.],0.,[0.,1.25,0.],90,0,10,True,stride=4)
+        args=([0,0,0],[0,0,-3],f,(),Dune3D([.1,.1,.75]))
+        x=describe_single_corridor(*args,corridor_only=True,with_position=True)[0]
+        y=describe_single_corridor(*args,corridor_only=True,with_position=True,fov_prefix=True)[0]
+        self.assertEqual(x[0,0,54],0)
+        self.assertAlmostEqual(y[0,0,54].item(),8/9,places=6)
+        self.assertTrue(torch.equal(x[:,:,:54],y[:,:,:54]))
+        self.assertTrue(torch.equal(x[:,:,55],y[:,:,55]))
+        empty=torch.empty(0)
+        projectable=torch.ones(9,3,dtype=torch.bool)
+        projectable[0]=False
+        visible=projectable.clone()
+        visible[3]=False
+        def get(v,p):
+            return position_features(empty,empty,empty,1.,1.,v,p)[3].item()
+        self.assertAlmostEqual(get(visible,projectable),2/9,places=6)
+        visible[1]=False
+        self.assertEqual(get(visible,projectable),0.)
+        self.assertEqual(get(visible,projectable & False),0.)
