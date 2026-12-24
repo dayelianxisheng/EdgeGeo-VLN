@@ -299,7 +299,7 @@ def main():
         if triplet or opts.get("method") in PAIRED:
             from experiments.etpnav.failure_recovery import replay_env  # register train-only env
             cfg.ENV_NAME = "EdgeGeoTripletTrainEnv" if triplet else "EdgeGeoPairedTrainEnv"
-        if triplet or opts.get("method") in PAIRED or opts.get("method") in DECOUPLED:
+        if triplet or opts.get("method") in PAIRED or opts.get("method") in DECOUPLED or opts.get("method") == "moon_detector":
             cfg.TASK_CONFIG.TASK.MEASUREMENTS = ["POSITION", "STEPS_TAKEN", "COLLISIONS"]
             actions = cfg.TASK_CONFIG.TASK.POSSIBLE_ACTIONS
             if "HIGHTOLOW" in actions:
@@ -312,7 +312,15 @@ def main():
     if native.baseline_registry.get_trainer(cfg.TRAINER_NAME) is not RLTrainer:
         raise RuntimeError("Wrong ETPNav trainer")
     trainer_type = RLTrainer
-    if not control:
+    if opts.get("method") == "moon_detector":
+        from experiments.etpnav.failure_recovery.deviation import Observer, watch_rollout
+        if training:
+            from experiments.etpnav.failure_recovery import deviation_env  # register only for fit
+        class JudgeTrainer(Observer, RecoveryMixin, RLTrainer):
+            branch_format = VERSION
+            rollout = watch_rollout(RLTrainer.rollout)
+        trainer_type = JudgeTrainer
+    elif not control:
         class RecoveryTrainer(RecoveryMixin, RLTrainer):
             rollout = wrap_rollout(RLTrainer.rollout, training and opts.get("method") in DECOUPLED)
         trainer_type = RecoveryTrainer

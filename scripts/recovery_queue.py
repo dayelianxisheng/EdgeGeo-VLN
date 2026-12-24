@@ -136,6 +136,7 @@ def main():
     after = parser.add_mutually_exclusive_group()
     after.add_argument("--after-recovery", action="store_true")
     after.add_argument("--after-split", action="store_true")
+    after.add_argument("--after-localize", action="store_true")
     parser.add_argument("--prior", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--id", required=True)
@@ -146,6 +147,11 @@ def main():
     follow = args.after_recovery or args.after_split
     prior_order = splits if args.after_split else ORDER
     prior_name = "split500" if args.after_split else "recovery500"
+    if args.after_localize:
+        order, follow = ("moon_detector",), True
+        prior_name, prior_order = "locsplit500", ("localize_split",)
+        from scripts.deviation_report import audit, audit_data
+        atomic(out/"dataset.json", audit_data(Path(os.environ["EDGEGEO_ETPNAV_ROOT"])))
     if follow:
         predecessor = read_json(prior/"queue.json")
         if tuple(predecessor["order"]) != prior_order:
@@ -233,12 +239,22 @@ def main():
                 for phase in ("train","eval"):
                     update(name,"smoke_"+phase)
                     run_phase(name, phase, smoke_dir, out/(name+".smoke."+phase+".log"), smoke_id, smoke=True)
-                validate_smoke(smoke_dir)
+                if args.after_localize:
+                    atomic(out/"smoke.json", audit(smoke_dir, upstream, out/"baseline", smoke=True))
+                    print(now(), "detector smoke verified", flush=True)
+                else:
+                    validate_smoke(smoke_dir)
             for phase in ("train","eval"):
                 update(name,phase)
                 run_phase(name, phase, d, out/(name+"."+phase+".log"), args.id)
             update(name,"audit")
-            summarize(name,d)
+            if args.after_localize:
+                result = audit(d, upstream, out/"baseline")
+                atomic(out/"moon_detector.detection.json", result)
+                state["results"][name] = result
+                print(now(), name, json.dumps(result), flush=True)
+            else:
+                summarize(name,d)
             update(name,"complete")
         except Exception as exc:
             state["errors"][name] = repr(exc)

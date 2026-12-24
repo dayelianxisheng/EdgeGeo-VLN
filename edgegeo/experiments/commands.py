@@ -108,6 +108,11 @@ def make_plan(spec, upstream, output, checkpoint=None, dune=None, manifest=None)
                                  str(ROOT / "edgegeo/methods/recovery_options.py"),
                                  str(ROOT / "edgegeo/methods/decoupled_recovery.py"),
                                  str(script.with_name("paired.py")), str(script.with_name("replay_env.py"))]
+        if options.get("method") == "moon_detector":
+            plan["question"] = "Can a causal judge detect persistent deviation before STOP without editing actions?"
+            plan["inputs_config"].extend([str(ROOT/"edgegeo/methods/persistent_deviation.py"),
+                                          str(script.with_name("deviation.py")),
+                                          str(script.with_name("deviation_env.py"))])
         if options.get("method") == "localize_split":
             plan["inputs_config"].extend([str(ROOT/"edgegeo/methods/counterfactual_localize.py"),
                                           str(script.with_name("triplets.py"))])

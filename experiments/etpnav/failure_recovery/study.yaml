@@ -83,3 +83,10 @@ variants:
     threshold: 0.5
     lr: 0.0003
     hidden: 32
+  moon_detector:
+    label: MOON-inspired persistent deviation detection without action intervention
+    backbone: etpnav
+    method: moon_detector
+    lr: 0.0003
+    hidden: 32
+    alpha: 0.10

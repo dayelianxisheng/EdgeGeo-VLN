@@ -154,6 +154,9 @@ class RecoveryOptions(FailureRecovery):
 
 def make_head(options):
     from .decoupled_recovery import DECOUPLED, SplitRecovery
+    if options.get("method") == "moon_detector":
+        from .persistent_deviation import DeviationJudge
+        return DeviationJudge(hidden=options["hidden"])
     if options.get("method") == "localize_split":
         from .counterfactual_localize import LocalizeSplit
         return LocalizeSplit(hidden=options["hidden"])
