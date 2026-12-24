@@ -6,7 +6,7 @@ root=$(cd "$out/../.." && pwd)
 prior="$root/experiments/166_supervised_geometry_progress_20261218"
 pretrained="$root/experiments/58_geometry_modality/outputs/stage_a_s58_20261127/best_dune3d.pt"
 smoke="$root/experiments/161_high_level_progress_fit_20261218/smoke_eval.manifest.json"
-py=/home/hzq/miniconda3/envs/etpr1/bin/python
+py=${EDGEGEO_PYTHON:-"$HOME/miniconda3/envs/etpr1/bin/python"}
 mode=$1
 case "$mode" in smoke|paired) ;; *) exit 2 ;; esac
 export EDGEGEO_ETP_R1_ROOT="$root" EDGEGEO_GPU_CAP_MIB=21000 PYTHONPATH="$repo:$root"
