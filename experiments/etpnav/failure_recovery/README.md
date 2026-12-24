@@ -32,6 +32,6 @@ python scripts/experiment.py run failure_recovery/failure_recovery --smoke --id 
   --checkpoint outputs/failure_recovery/failure_recovery/smoke01/train/recovery.step1.pt
 ```
 
-烟测为 1 次更新和每组 8 条验证指令。正式实验去掉三处 run 的 --smoke，换新 ID 和对应的 recovery.step200.pt。正式训练使用 R2R-CE v1.2 BERTidx train、seed 61、8 个环境、200 次更新、无梯度累积、AdamW、学习率 0.0003、20 步预热。每 50 次更新保存推理权重，不支持断点续训。正式验证使用固定 val_unseen 1,839 条、seed 100、8 环境、最多 15 次高层决策。烟测权重禁止用于正式验证。
+烟测为 1 次更新和每组 8 条验证指令。正式实验去掉三处 run 的 --smoke，换新 ID 和对应的 recovery.step500.pt。正式训练使用 R2R-CE v1.2 BERTidx train、seed 61、8 个环境、500 次更新、无梯度累积、AdamW、学习率 0.0003、20 步预热。每 50 次更新保存推理权重，不支持断点续训。正式验证使用固定 val_unseen 1,839 条、seed 100、8 环境、最多 15 次高层决策。烟测权重禁止用于正式验证。
 
 训练看 updates.jsonl 的实际标签分布、梯度和 episode ID。评估看 decisions.jsonl 的逐步 KEEP 与候选概率、原选择和最终选择。两组的 result/stats_ep_ckpt_* 用于逐条比较。原版直接调用官方训练器的 eval，恢复组通过内存中的单个动作替换点接入，原项目文件保持不变。

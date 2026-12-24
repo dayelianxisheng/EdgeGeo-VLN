@@ -1,6 +1,6 @@
 title: ETPNav historical fork recovery
 question: Can re-evaluating unchosen historical moves recover navigation failures without degrading SPL?
-protocol: r2r_single
+protocol: r2r_hfr500
 backend: etpnav_recovery
 control: baseline
 variants:

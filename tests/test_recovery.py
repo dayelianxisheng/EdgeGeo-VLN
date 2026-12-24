@@ -109,7 +109,7 @@ class RecoveryTest(unittest.TestCase):
                 make_plan(resolve("failure_recovery/baseline", "eval"), Path("/etpnav"),
                           Path(temp)/"eval", checkpoint=path)
             train = make_plan(resolve(key, "train"), Path("/etpnav"), Path(temp)/"train")
-            self.assertEqual(train["settings"]["iterations"], 200)
+            self.assertEqual(train["settings"]["iterations"], 500)
             self.assertEqual(train["settings"]["gradient_accumulation"], 1)
             torch.save(dict(format=VERSION, variant=plan["variant"], updates=1, smoke=True,
                             policy_sha256=plan["policy_sha256"], branch=self.head.state_dict()), path)
