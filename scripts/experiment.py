@@ -38,7 +38,7 @@ def main():
         if not root and args.action != "plan" and spec["backend"] != "custom":
             parser.error(f"Supply --upstream or set {key}")
         upstream = Path(root).expanduser().resolve() if root else ROOT / "external" / model
-        out = ROOT / "outputs" / args.name / identifier(args.id) / args.phase
+        out = ROOT / "outputs" / spec["name"] / identifier(args.id) / args.phase
         plan = make_plan(spec, upstream, out, args.checkpoint, args.dune_checkpoint, args.manifest)
     except (KeyError, ValueError) as exc:
         parser.error(str(exc))

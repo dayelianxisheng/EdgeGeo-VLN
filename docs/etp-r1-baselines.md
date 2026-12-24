@@ -1,6 +1,6 @@
 # ETP-R1 基准评估
 
-2026-12-23 至 2026-12-24，在 R2R-CE Val-Unseen 对比官方 DAgger SFT 和 GRPO RFT 权重，并复核单卡与双卡评估的差异。EdgeGeo-VLN 开发与消融以 SFT 为底座，RFT 用于验证模块能否继续改善强化微调后的策略。各组是原版模型对照。
+2026-12-23 至 2026-12-24，在 R2R-CE Val-Unseen 对比官方 DAgger SFT 和 GRPO RFT 权重，并复核单卡与双卡评估的差异。这里保存 ETP-R1 的原版评估记录。新一轮的主基线见 [ETPNav 基准](etpnav-baseline.md)。
 
 ## 本地复现结果
 

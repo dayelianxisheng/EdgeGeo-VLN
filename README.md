@@ -2,13 +2,15 @@
 
 这里集中维护 VLN 基线评估、模块实验和微调代码。每个研究问题有自己的目录，研究方向可以独立增删。局部几何与全局任务匹配是其中一组实验。官方评估直接调用各自的原版模型，独立方法也可以使用自己的训练循环。
 
+当前主基线为原版 **ETPNav**。官方发布权重双卡复现的 SR 为 **57.04%**，SPL 为 **49.11%**。[ETPNav 基准指标](docs/etpnav-baseline.md)
+
 ## 先看有哪些实验
 
 在仓库根目录运行。列出和预览方案只需要 Python 与 PyYAML，不加载 Habitat、权重或 GPU。
 
 ```bash
 python scripts/experiment.py list
-python scripts/experiment.py plan official/etpnav
+python scripts/experiment.py plan baseline
 python scripts/experiment.py plan official/etp_r1_sft
 python scripts/experiment.py plan official/etp_r1_rft
 python scripts/experiment.py plan geometry/G2 --phase train

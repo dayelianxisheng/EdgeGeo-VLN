@@ -45,6 +45,8 @@ def available_phases(study, variant, root=ROOT):
 
 
 def resolve(name, phase, root=ROOT):
+    if name == "baseline":
+        name = mapping(root / "configs/baseline.yaml")["experiment"]
     for key, study, variant in catalog(root):
         if name == key:
             break

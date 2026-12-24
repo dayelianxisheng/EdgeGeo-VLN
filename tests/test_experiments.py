@@ -44,6 +44,13 @@ class StudyTest(unittest.TestCase):
             self.assertEqual(plan["settings"]["episodes"], 1839)
             self.assertEqual(len(plan["policy_sha256"]), 64)
 
+    def test_primary_baseline_uses_official_etpnav_eval(self):
+        plan = self.plan("baseline")
+        self.assertEqual(plan, self.plan("official/etpnav"))
+        self.assertEqual(plan["variant"]["dataset"], "R2R-CE-v1.2-BERTidx")
+        with self.assertRaises(ValueError):
+            self.plan("baseline", "train")
+
     def test_invalid_combinations(self):
         for name, phase in [("geometry/stock", "train"), ("official/etpnav", "train"),
                             ("future/P3", "eval"), ("lg1/fake", "eval")]:

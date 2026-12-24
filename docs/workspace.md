@@ -4,9 +4,11 @@
 
 同一研究问题使用相同的模型权重、样本、种子和并发配置。官方评估与实验适配器分开运行。适配器通过自己的数据注册逻辑排序指令，配对时优先使用同一入口的 stock。
 
+新一轮采用 [ETPNav 主基线](etpnav-baseline.md)。`baseline` 在 [主基线配置](../configs/baseline.yaml) 中指向 `official/etpnav`，可运行官方单卡评估。现有几何、指令进度和局部全局训练入口仍调用 ETP-R1。迁移到 ETPNav 后，先在新入口用关闭模块的原版策略复核基线，再进行同协议的微调对照。
+
 | 实验名 | 权重 | 数据版本 | 接入方式 |
 |---|---|---|---|
-| official/etpnav | ckpt.iter12000.pth | R2R-CE v1.2 BERTidx | ETPNav 原版 |
+| baseline（official/etpnav） | ckpt.iter12000.pth | R2R-CE v1.2 BERTidx | ETPNav 原版 |
 | official/etp_r1_sft | ckpt.iter25000.pth | R2R-CE v1.3 XLM-R | ETP-R1 在线 DAgger SFT |
 | official/etp_r1_rft | ckpt.iter270.pth | R2R-CE v1.3 XLM-R | ETP-R1 强化微调 |
 | geometry/stock、local_global/stock | ckpt.iter270.pth | R2R-CE v1.3 XLM-R | 适配器入口，关闭全部干预 |
@@ -18,7 +20,8 @@
 ```bash
 export EDGEGEO_ETPNAV_ROOT=/path/to/ETPNav
 export EDGEGEO_ETP_R1_ROOT=/path/to/ETP-R1
-python scripts/experiment.py check official/etpnav
+python scripts/experiment.py check baseline
+python scripts/experiment.py run baseline --id etpnav01
 python scripts/experiment.py check official/etp_r1_sft
 python scripts/experiment.py check official/etp_r1_rft
 python scripts/experiment.py run official/etp_r1_rft --id rft01
