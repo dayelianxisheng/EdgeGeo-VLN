@@ -76,3 +76,10 @@ variants:
     threshold: 0.5
     lr: 0.0003
     hidden: 32
+  localize_split:
+    label: Independent failure detection and counterfactual fork and exit selection
+    backbone: etpnav
+    method: localize_split
+    threshold: 0.5
+    lr: 0.0003
+    hidden: 32

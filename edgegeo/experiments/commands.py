@@ -108,6 +108,9 @@ def make_plan(spec, upstream, output, checkpoint=None, dune=None, manifest=None)
                                  str(ROOT / "edgegeo/methods/recovery_options.py"),
                                  str(ROOT / "edgegeo/methods/decoupled_recovery.py"),
                                  str(script.with_name("paired.py")), str(script.with_name("replay_env.py"))]
+        if options.get("method") == "localize_split":
+            plan["inputs_config"].extend([str(ROOT/"edgegeo/methods/counterfactual_localize.py"),
+                                          str(script.with_name("triplets.py"))])
         argv += [str(script), "--plan", str(output / "plan.json")]
         if phase == "train":
             plan["settings"] = dict(params, gradient_accumulation=1)

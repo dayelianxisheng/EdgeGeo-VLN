@@ -27,7 +27,19 @@ def check_traces(trace, ids, threshold):
         choices = row["alternatives"]
         if not choices or len(set(choices)) != len(choices) or row["native"] in choices:
             raise ValueError("Invalid recovery alternatives")
-        if "failure_probability" in row:
+        if "fork_values" in row:
+            risk, forks, scores = row["failure_probability"], row["fork_values"], row["exit_values"]
+            fronts = row["fronts"]
+            if (not 0 <= risk <= 1 or set(fronts) != set(forks) or len(scores) != len(choices)
+                    or len(fronts) != len(scores) or not all(math.isfinite(x) for x in scores+list(forks.values()))
+                    or [o["kind"] for o in row["diagnostics"]["options"]] != ["return"]*len(scores)):
+                raise ValueError("Invalid localized alternative")
+            best = max(dict.fromkeys(fronts), key=forks.__getitem__)
+            if best != row["selected_front"]:
+                raise ValueError("Unexpected localization")
+            winner = 1 + max((i for i, f in enumerate(fronts) if f == best), key=scores.__getitem__)
+            change = ep not in events and risk > threshold
+        elif "failure_probability" in row:
             risk = row["failure_probability"]
             weights = row["conditional_probabilities"]
             kinds = [o["kind"] for o in row["diagnostics"]["options"]]
@@ -101,7 +113,7 @@ def report(ref_dir, evaluation, route_file):
                  triggered=group(set(events)), untriggered=group(set(ids)-set(events)),
                  by_kind={kind:group({e for e,x in events.items() if x["kind"] == kind})
                           for kind in ("local","return")}, events=events)
-    if plan["variant"].get("method") in {"hfr_split", "repair_split"}:
+    if plan["variant"].get("method") in {"hfr_split", "repair_split", "localize_split"}:
         # Evaluate the detector against the original policy only before any divergence.
         negatives = sum(1 for value in ref.values() if value["success"])
         hits = sum(1 for ep in events if not ref[ep]["success"])
@@ -124,6 +136,9 @@ def report(ref_dir, evaluation, route_file):
                 bucket["interventions"] += 1
                 done.add(ep)
         stats["candidate_counts_before_intervention"] = bins
+        if plan["variant"].get("method") == "localize_split":
+            multiple = {r["episode"] for r in rows if r["changed"] and len(r["fork_values"]) > 1}
+            stats["by_fork_count"] = {"multiple": group(multiple), "one": group(set(events)-multiple)}
     return stats
 
 

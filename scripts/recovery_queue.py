@@ -1,8 +1,9 @@
-"""Serialize recovery studies behind HFR, or two decoupled variants behind the original queue."""
+"""Serialize recovery studies behind an existing run without editing its files."""
 import argparse
 from datetime import datetime
 import fcntl
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -70,7 +71,15 @@ def validate_smoke(directory):
     from edgegeo.experiments.results import summarize
     train, ev = directory/"train", directory/"eval"
     u = read_json(train/"updates.jsonl")
-    if (u["update"] != 1 or u["rollouts"] != 8 or set(u["terminal_failure"]) != set(u["episodes"])
+    triplet = "triplet_batches" in u
+    if triplet:
+        trials = [json.loads(s) for s in (train/"triplets.jsonl").read_text().splitlines()]
+        matched = sum(t["status"] == "matched" for r in trials for t in r["trials"])
+        if (len(trials) != 8 or any(len(r["trials"]) != 2 for r in trials)
+                or matched == 0 or u["counts"].get("matched", 0) != matched
+                or not math.isfinite(u["locator_grad"]) or u["peak_mib"] > 40000):
+            raise RuntimeError("Invalid train triplet smoke")
+    if (u["update"] != 1 or u["rollouts"] != (24 if triplet else 8) or set(u["terminal_failure"]) != set(u["episodes"])
             or len(u["terminal_failure"]) != 8 or not 0 < u["detector_grad"] < float("inf")):
         raise RuntimeError("Missing or invalid smoke training signals")
     rows, aggregate = read_metrics(ev/"result")
@@ -78,24 +87,68 @@ def validate_smoke(directory):
     if len(rows) != 8 or any(abs(means[k]-aggregate[k]) > 1e-5 for k in means):
         raise RuntimeError("Invalid smoke metrics")
     trace = [json.loads(line) for line in (ev/"decisions.jsonl").read_text().splitlines()]
-    if not trace or any("failure_probability" not in row for row in trace):
+    if not trace or any("failure_probability" not in row or (triplet and "fork_values" not in row) for row in trace):
         raise RuntimeError("Missing split decisions")
     check_traces(trace, rows, read_json(ev/"plan.json")["variant"]["threshold"])
     print(now(), "smoke verified", directory, "peak_mib", u["peak_mib"], flush=True)
 
 
+def audit_triplets(train, upstream):
+    import gzip
+    from collections import Counter
+    updates = [json.loads(s) for s in (train/"updates.jsonl").read_text().splitlines()]
+    trials = [json.loads(s) for s in (train/"triplets.jsonl").read_text().splitlines()]
+    stats = Counter()
+    for row in trials:
+        if len(row["trials"]) != 2:
+            raise RuntimeError("Training trace missing replay")
+        matched = [t for t in row["trials"] if t["status"] == "matched"]
+        stats.update(t["status"] for t in row["trials"])
+        for t in matched:
+            delta = int(t["outcome"]["success"]) - int(row["native"]["success"])
+            stats[{-1:"broken", 0:"tied", 1:"rescued"}[delta]] += 1
+        if len(matched) == 2:
+            a, b = (t["proposal"] for t in matched)
+            if a["step"] != b["step"] or a["move"] == b["move"]:
+                raise RuntimeError("Invalid intervention comparison")
+            if a["front"] != b["front"]:
+                stats["two_forks"] += 1
+                stats["different_fork_success"] += int(matched[0]["outcome"]["success"] != matched[1]["outcome"]["success"])
+            else:
+                stats["two_exits_same_fork"] += 1
+    if (len(updates) != 500 or 3*len(trials) != updates[-1]["rollouts"]
+            or not all(len(x["episodes"]) == 8 and x["update"] == i for i,x in enumerate(updates, 1))
+            or stats["matched"] == 0):
+        raise RuntimeError("Invalid triplet training budget")
+    with gzip.open(upstream/"data/datasets/R2R_VLNCE_v1-2_preprocessed_BERTidx/train/train_bertidx.json.gz", "rt") as f:
+        routes = {str(e["episode_id"]):(e["scene_id"], e["trajectory_id"]) for e in json.load(f)["episodes"]}
+    instructions = set(x["episode"] for x in trials)
+    visited = set(routes[ep] for ep in instructions)
+    return dict(counts=dict(stats), train_instructions=len(instructions),
+                train_routes=len(visited), train_scenes=len(set(r[0] for r in visited)),
+                rollouts=3*len(trials), updates=len(updates),
+                gradient_updates={k:sum(x[k] > 0 for x in updates)
+                                  for k in ("detector_grad","locator_grad","ranker_grad")})
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--after-recovery", action="store_true")
+    after = parser.add_mutually_exclusive_group()
+    after.add_argument("--after-recovery", action="store_true")
+    after.add_argument("--after-split", action="store_true")
     parser.add_argument("--prior", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--id", required=True)
     args = parser.parse_args()
     out, prior = args.out.resolve(), args.prior.resolve()
-    order = ("hfr_split", "repair_split") if args.after_recovery else ORDER
-    if args.after_recovery:
+    splits = ("hfr_split", "repair_split")
+    order = ("localize_split",) if args.after_split else splits if args.after_recovery else ORDER
+    follow = args.after_recovery or args.after_split
+    prior_order = splits if args.after_split else ORDER
+    prior_name = "split500" if args.after_split else "recovery500"
+    if follow:
         predecessor = read_json(prior/"queue.json")
-        if tuple(predecessor["order"]) != ORDER:
+        if tuple(predecessor["order"]) != prior_order:
             raise ValueError("Unexpected predecessor queue")
     upstream = Path(os.environ["EDGEGEO_ETPNAV_ROOT"]).resolve()
     routes = upstream / "data/datasets/R2R_VLNCE_v1-2_preprocessed_BERTidx/val_unseen/val_unseen_bertidx.json.gz"
@@ -130,9 +183,13 @@ def main():
     def summarize(name, d):
         result = report(out/"baseline", d/"eval", routes)
         atomic(out/(name+".paired.json"), result)
-        if args.after_recovery:
+        if follow:
             original = (Path(predecessor["predecessor"])/"repo/outputs/failure_recovery/failure_recovery/hfr500/eval"
                         if name == "hfr_split" else prior/"repo/outputs/failure_recovery/repair/serial500/eval")
+            if args.after_split:
+                original = Path(predecessor["predecessor"])/"repo/outputs/failure_recovery/localize/serial500/eval"
+                audit = audit_triplets(d/"train", upstream)
+                atomic(out/(name+".supervision.json"), audit)
             comparison = report(original/"result", d/"eval", routes)
             comparison["reference"] = str(original)
             atomic(out/(name+".vs_parent.json"), comparison)
@@ -144,16 +201,16 @@ def main():
             net=result["net"], triggered_only=result["triggered"])
         print(now(), name, json.dumps(state["results"][name]), flush=True)
 
-    if args.after_recovery:
-        update("recovery500", "waiting")
+    if follow:
+        update(prior_name, "waiting")
         while True:
             current = read_json(prior/"queue.json")
             if (prior/"exit_code").exists():
                 if (current["phase"] not in ("complete", "finished_with_errors")
-                        or any(current["groups"][v] not in ("complete","failed") for v in ORDER)):
+                        or any(current["groups"][v] not in ("complete","failed") for v in prior_order)):
                     raise RuntimeError("Predecessor was interrupted, refusing to overlap")
                 break
-            print(now(), "waiting recovery500", current["current"], current["phase"], flush=True)
+            print(now(), "waiting", prior_name, current["current"], current["phase"], flush=True)
             time.sleep(30)
     else:
         update("HFR", "waiting")
@@ -170,7 +227,7 @@ def main():
             print(now(), repr(exc), flush=True)
     for name, d in dirs.items():
         try:
-            if args.after_recovery:
+            if follow:
                 smoke_id = args.id + "_smoke"
                 smoke_dir = d.parent / smoke_id
                 for phase in ("train","eval"):

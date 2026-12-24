@@ -57,15 +57,19 @@ class SplitRecovery(nn.Module):
         choice = self.ranker.score(state, graph, current, ids, raw, embeddings, step)
         if choice is None:
             return None
-        # Input is frozen, instruction-conditioned current and proposed-node state.
-        x = embeddings.detach().float()
-        h = self.detector(torch.cat((x[ids.index(current)], x[choice.keep])))
-        gap = (raw[choice.keep] - raw[0]).detach().float().clamp(-50, 50)/10
-        risk = self.risk_head(torch.cat((h, gap.view(1), h.new_tensor([step/15.])))).squeeze(0)
+        risk = self.failure_risk(embeddings, ids, current, choice.keep, raw, step)
         diagnostics = getattr(choice, "diagnostics", None)
         if diagnostics is None:
             diagnostics = dict(options=[dict(kind="return") for _ in choice.indices])
         return SplitDecision(choice.keep, choice.indices, choice.logits, choice.fronts, risk, diagnostics)
+
+    def failure_risk(self, embeddings, ids, current, keep, raw, step):
+        # Input is frozen, instruction-conditioned current and proposed-node state.
+        x = embeddings.detach().float()
+        h = self.detector(torch.cat((x[ids.index(current)], x[keep])))
+        gap = (raw[keep] - raw[0]).detach().float().clamp(-50, 50)/10
+        risk = self.risk_head(torch.cat((h, gap.view(1), h.new_tensor([step/15.])))).squeeze(0)
+        return risk
 
     def remember(self, *args):
         self.ranker.remember(*args)

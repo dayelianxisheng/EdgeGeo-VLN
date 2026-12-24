@@ -16,6 +16,8 @@ import torch
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
 from edgegeo.methods.decoupled_recovery import DECOUPLED, SplitDecision, split_loss
+from edgegeo.methods.counterfactual_localize import counterfactual_loss
+from experiments.etpnav.failure_recovery.triplets import collect_triplets
 from edgegeo.methods.failure_recovery import RecoveryState, recovery_loss
 from edgegeo.methods.recovery_options import PAIRED, RouteState, make_head
 from experiments.etpnav.failure_recovery.paired import collect_pairs, prepare_pairs
@@ -171,7 +173,8 @@ class RecoveryMixin:
         updates = settings["iterations"]
         split = self.options.get("method") in DECOUPLED
         paired = self.options.get("method") in PAIRED
-        if paired:
+        triplet = self.options.get("method") == "localize_split"
+        if paired or triplet:
             prepare_pairs(self)
         step = attempts = 0
         while step < updates:
@@ -186,28 +189,36 @@ class RecoveryMixin:
                 self.rollout("train", 1., 0.)
                 if len(self.failed) != settings["envs"] or set(self.rollout_ids) != self.failed.keys():
                     raise RuntimeError("Terminal labels did not match the active batch")
+            elif triplet:
+                collect_triplets(self, write)
             elif paired:
                 collect_pairs(self, write)
             else:
                 self.rollout("train", 1., self.options["teacher_ratio"])
             if len(self.rollout_ids) != settings["envs"]:
                 raise RuntimeError("Incomplete training rollout batch")
-            if paired and not self.examples:
+            if (paired or triplet) and not self.examples:
                 if attempts - step > max(5, updates // 5):
                     raise RuntimeError("Too many unmatched batches, check pairs.jsonl")
                 continue
             step += 1
             if split:
                 loss, details = split_loss(self.examples, self.failed)
+            elif triplet:
+                loss, details = counterfactual_loss(self.examples, self.failed, self.probes)
             else:
                 loss = recovery_loss(self.examples)
             loss.backward()
-            if split:
+            if split or triplet:
                 detector_params = list(self.branch.detector.parameters()) + list(self.branch.risk_head.parameters())
                 dn = torch.nn.utils.clip_grad_norm_(detector_params, 1.)
                 rn = torch.nn.utils.clip_grad_norm_(self.branch.ranker.parameters(), 1.)
                 details.update(detector_grad=float(dn), ranker_grad=float(rn))
-                norm = torch.as_tensor(math.hypot(float(dn), float(rn)))
+                fn = 0.
+                if triplet:
+                    fn = float(torch.nn.utils.clip_grad_norm_(self.branch.locator.parameters(), 1.))
+                    details["locator_grad"] = fn
+                norm = torch.as_tensor(math.hypot(math.hypot(float(dn), float(rn)), fn))
             else:
                 norm = torch.nn.utils.clip_grad_norm_(params, 1.)
             if not torch.isfinite(loss) or not torch.isfinite(norm) or norm.item() == 0:
@@ -221,8 +232,10 @@ class RecoveryMixin:
                        episodes=self.rollout_ids, rollouts=step * settings["envs"],
                        supervised=len(self.examples), counts=self.counts - before,
                        peak_mib=torch.cuda.max_memory_allocated() / 2**20)
-            if split:
+            if split or triplet:
                 row.update(details, terminal_failure=self.failed)
+            if triplet:
+                row.update(triplet_batches=attempts, rollouts=3 * attempts * settings["envs"])
             if paired:
                 row.update(pair_batches=attempts, rollouts=2 * attempts * settings["envs"])
             write(self.output / "updates.jsonl", row, True)
@@ -234,7 +247,7 @@ class RecoveryMixin:
                              branch=self.branch.state_dict())
                 torch.save(state, str(path.with_suffix(".tmp")))
                 path.with_suffix(".tmp").replace(path)
-        self.actual_rollouts = attempts * settings["envs"] * (2 if paired else 1)
+        self.actual_rollouts = attempts * settings["envs"] * (3 if triplet else 2 if paired else 1)
         self.envs.close()
 
 
@@ -282,10 +295,11 @@ def main():
         if cfg.TASK_CONFIG.DATASET.SPLIT != "train" or settings["split"] != "train":
             raise ValueError("Training split mismatch")
         cfg.IL.iters = settings["iterations"]
-        if opts.get("method") in PAIRED:
+        triplet = opts.get("method") == "localize_split"
+        if triplet or opts.get("method") in PAIRED:
             from experiments.etpnav.failure_recovery import replay_env  # register train-only env
-            cfg.ENV_NAME = "EdgeGeoPairedTrainEnv"
-        if opts.get("method") in PAIRED or opts.get("method") in DECOUPLED:
+            cfg.ENV_NAME = "EdgeGeoTripletTrainEnv" if triplet else "EdgeGeoPairedTrainEnv"
+        if triplet or opts.get("method") in PAIRED or opts.get("method") in DECOUPLED:
             cfg.TASK_CONFIG.TASK.MEASUREMENTS = ["POSITION", "STEPS_TAKEN", "COLLISIONS"]
             actions = cfg.TASK_CONFIG.TASK.POSSIBLE_ACTIONS
             if "HIGHTOLOW" in actions:

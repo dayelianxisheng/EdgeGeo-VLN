@@ -21,3 +21,23 @@ class PairedTrainEnv(VLNCEDaggerEnv):
         finally:
             env.episode_iterator = iterator
             self.repeat = False
+
+
+@baseline_registry.register_env(name="EdgeGeoTripletTrainEnv")
+class TripletTrainEnv(VLNCEDaggerEnv):
+    """One native execution and two replays per train instruction."""
+    remaining = 0
+
+    def reset(self):
+        if not self.remaining:
+            result = super().reset()
+            self.remaining = 2
+            return result
+        env = self.habitat_env
+        iterator = env.episode_iterator
+        try:
+            env.episode_iterator = iter([env.current_episode])
+            return super().reset()
+        finally:
+            env.episode_iterator = iterator
+            self.remaining -= 1

@@ -65,7 +65,7 @@ class RecoveryOptions(FailureRecovery):
             nn.init.zeros_(self.gate.weight)
             nn.init.zeros_(self.gate.bias)
 
-    def score(self, state, graph, current, ids, raw, embeddings, step):
+    def score(self, state, graph, current, ids, raw, embeddings, step, return_features=False):
         pos = graph.node_pos[current]
         arrival = 0. if state.expected is None else math.dist(pos, state.expected)
         if state.previous is not None:
@@ -130,6 +130,9 @@ class RecoveryOptions(FailureRecovery):
             features.append(fields)
         rows = torch.stack([x[indices], x[[slots[v] for v in fronts]],
                             torch.stack(old), x[best].expand(len(indices), -1)], dim=1)
+        if return_features:
+            return (indices, fronts, rows, x.new_tensor(features),
+                    dict(arrival_error_m=arrival, options=info))
         z = torch.cat([self.project(rows).flatten(1), x.new_tensor(features)], dim=1)
         values = self.rank(z).flatten()
         if self.method in ("repair", "localize"):
@@ -151,6 +154,9 @@ class RecoveryOptions(FailureRecovery):
 
 def make_head(options):
     from .decoupled_recovery import DECOUPLED, SplitRecovery
+    if options.get("method") == "localize_split":
+        from .counterfactual_localize import LocalizeSplit
+        return LocalizeSplit(hidden=options["hidden"])
     if options.get("method") in DECOUPLED:
         return SplitRecovery(options["method"], hidden=options["hidden"])
     if "method" not in options:
