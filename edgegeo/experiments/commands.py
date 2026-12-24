@@ -104,7 +104,9 @@ def make_plan(spec, upstream, output, checkpoint=None, dune=None, manifest=None)
             raise ValueError("Only recovery evaluation accepts a trained recovery checkpoint")
         script = Path(spec["study_directory"]) / "run.py"
         plan["inputs_config"] = [str(script), str(script.with_name("study.yaml")),
-                                 str(ROOT / "edgegeo/methods/failure_recovery.py")]
+                                 str(ROOT / "edgegeo/methods/failure_recovery.py"),
+                                 str(ROOT / "edgegeo/methods/recovery_options.py"),
+                                 str(script.with_name("paired.py")), str(script.with_name("replay_env.py"))]
         argv += [str(script), "--plan", str(output / "plan.json")]
         if phase == "train":
             plan["settings"] = dict(params, gradient_accumulation=1)

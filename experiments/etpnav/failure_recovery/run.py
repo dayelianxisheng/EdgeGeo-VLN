@@ -14,7 +14,9 @@ import torch
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
-from edgegeo.methods.failure_recovery import FailureRecovery, RecoveryState, recovery_loss
+from edgegeo.methods.failure_recovery import RecoveryState, recovery_loss
+from edgegeo.methods.recovery_options import PAIRED, RouteState, make_head
+from experiments.etpnav.failure_recovery.paired import collect_pairs, prepare_pairs
 
 VERSION = "historical-fork-v1"
 
@@ -31,7 +33,7 @@ def wrap_rollout(native):
     if source.count(site) != 1 or native.__closure__:
         raise RuntimeError("Unrecognized ETPNav rollout revision")
     hook = ("a_t = self.recover(mode, stepk, cur_vp, nav_inputs, nav_outs, a_t, "
-            "teacher_actions if mode == 'train' else None)")
+            "teacher_actions if mode == 'train' else None, cur_ori)")
     indent = source.split(site)[0].splitlines()[-1]
     namespace = {}
     exec(compile(source.replace(site, hook + "\n" + indent + site),
@@ -44,6 +46,8 @@ def load_branch(path, plan, branch):
     if (state["format"] != VERSION or state["policy_sha256"] != plan["policy_sha256"]
             or state["variant"] != plan["variant"] or not state["updates"]):
         raise ValueError("Recovery checkpoint does not match this policy and configuration")
+    if "method" in plan["variant"] and not plan.get("smoke") and state["updates"] != 500:
+        raise ValueError("Formal recovery evaluation requires update 500")
     if state["smoke"] and not plan.get("smoke"):
         raise ValueError("Smoke weights cannot be used for formal evaluation")
     branch.load_state_dict(state["branch"], strict=True)
@@ -61,7 +65,7 @@ class RecoveryMixin:
         self.waypoint_predictor.requires_grad_(False).eval()
         self.optimizer = None
         with torch.random.fork_rng(devices=[]):
-            self.branch = FailureRecovery(hidden=self.options["hidden"]).to(self.device)
+            self.branch = make_head(self.options).to(self.device)
         self.branch.train(self.training_branch)
         if not self.training_branch:
             print("Restored recovery update", load_branch(self.weights, self.plan, self.branch))
@@ -70,21 +74,29 @@ class RecoveryMixin:
         self.examples = []
         return iteration
 
-    def recover(self, mode, step, current, inputs, outputs, actions, teachers):
+    def recover(self, mode, step, current, inputs, outputs, actions, teachers, orientations=None):
         if step == self.max_len - 1:  # forced termination, regardless of MOVE logits
             return actions
         training = mode == "train"
+        pair = getattr(self, "pair", None)
+        state_type = RouteState if "method" in self.options else RecoveryState
         result = actions.clone()
         eps = self.envs.current_episodes()
         for i, graph in enumerate(self.gmaps):
             episode = str(eps[i].episode_id)
-            if step == 0:
+            if step == 0 and pair is None:
                 self.rollout_ids.append(episode)
-            state = self.states.setdefault(graph, RecoveryState())
+            state = self.states.setdefault(graph, state_type())
             ids = inputs["gmap_vp_ids"][i]
             raw = outputs["global_logits"][i]
             embeddings = outputs["gmap_embeds"][i]
             actual = int(actions[i])
+            if pair is not None:
+                decision = self.branch.score(state, graph, current[i], ids, raw, embeddings, step) if actual > 0 else None
+                selected = pair.act(episode, step, graph, current[i], orientations[i], ids, raw, decision, actual)
+                result[i] = selected
+                self.branch.remember(state, graph, current[i], ids, raw, embeddings, step, selected)
+                continue
             if actual <= 0 and not training:
                 continue
             self.counts["decisions"] += 1
@@ -107,7 +119,10 @@ class RecoveryMixin:
                     write(self.output / "decisions.jsonl", dict(
                         episode=episode, step=step + 1, current=current[i], native=ids[actual],
                         alternatives=[ids[j] for j in decision.indices], fronts=decision.fronts,
-                        probabilities_keep_first=decision.logits.softmax(0).tolist(),
+                        **({"pairwise_retry_probabilities": decision.logits[1:].sigmoid().tolist()}
+                           if getattr(decision, "paired", False) else
+                           {"probabilities_keep_first": decision.logits.softmax(0).tolist()}),
+                        diagnostics=getattr(decision, "diagnostics", {}),
                         executed=ids[selected], changed=selected != actual), True)
                     actual = selected
             self.branch.remember(state, graph, current[i], ids, raw, embeddings, step, actual)
@@ -124,15 +139,28 @@ class RecoveryMixin:
         settings = self.plan["settings"]
         self.logs = defaultdict(list)
         updates = settings["iterations"]
-        for step in range(1, updates + 1):
+        paired = self.options.get("method") in PAIRED
+        if paired:
+            prepare_pairs(self)
+        step = attempts = 0
+        while step < updates:
+            attempts += 1
             before = self.counts.copy()
             self.examples.clear()
             self.loss = 0.
             self.rollout_ids.clear()
             optimizer.zero_grad(set_to_none=True)
-            self.rollout("train", 1., self.options["teacher_ratio"])
+            if paired:
+                collect_pairs(self, write)
+            else:
+                self.rollout("train", 1., self.options["teacher_ratio"])
             if len(self.rollout_ids) != settings["envs"]:
                 raise RuntimeError("Incomplete training rollout batch")
+            if paired and not self.examples:
+                if attempts - step > max(5, updates // 5):
+                    raise RuntimeError("Too many unmatched batches, check pairs.jsonl")
+                continue
+            step += 1
             loss = recovery_loss(self.examples)
             loss.backward()
             norm = torch.nn.utils.clip_grad_norm_(params, 1.)
@@ -147,6 +175,8 @@ class RecoveryMixin:
                        episodes=self.rollout_ids, rollouts=step * settings["envs"],
                        supervised=len(self.examples), counts=self.counts - before,
                        peak_mib=torch.cuda.max_memory_allocated() / 2**20)
+            if paired:
+                row.update(pair_batches=attempts, rollouts=2 * attempts * settings["envs"])
             write(self.output / "updates.jsonl", row, True)
             print(json.dumps(row), flush=True)
             if step % 50 == 0 or step == updates:
@@ -156,6 +186,7 @@ class RecoveryMixin:
                              branch=self.branch.state_dict())
                 torch.save(state, str(path.with_suffix(".tmp")))
                 path.with_suffix(".tmp").replace(path)
+        self.actual_rollouts = attempts * settings["envs"] * (2 if paired else 1)
         self.envs.close()
 
 
@@ -203,6 +234,13 @@ def main():
         if cfg.TASK_CONFIG.DATASET.SPLIT != "train" or settings["split"] != "train":
             raise ValueError("Training split mismatch")
         cfg.IL.iters = settings["iterations"]
+        if opts.get("method") in PAIRED:
+            from experiments.etpnav.failure_recovery import replay_env  # register train-only env
+            cfg.ENV_NAME = "EdgeGeoPairedTrainEnv"
+            cfg.TASK_CONFIG.TASK.MEASUREMENTS = ["POSITION", "STEPS_TAKEN", "COLLISIONS"]
+            actions = cfg.TASK_CONFIG.TASK.POSSIBLE_ACTIONS
+            if "HIGHTOLOW" in actions:
+                actions[actions.index("HIGHTOLOW")] = "HIGHTOLOWEVAL"
     else:
         cfg.EVAL.SPLIT = settings["split"]
         cfg.EVAL.EPISODE_COUNT = settings["episodes"]
@@ -217,7 +255,7 @@ def main():
         trainer_type = RecoveryTrainer
     if args.check_config:
         if args.checkpoint:
-            load_branch(args.checkpoint, plan, FailureRecovery(hidden=opts["hidden"]))
+            load_branch(args.checkpoint, plan, make_head(opts))
         print("ETPNav config OK", trainer_type.__name__, cfg.IL.ckpt_to_load)
         return
     for directory in (cfg.RESULTS_DIR, cfg.CHECKPOINT_FOLDER, cfg.TENSORBOARD_DIR):
@@ -235,7 +273,7 @@ def main():
     else:
         trainer.eval()
     summary = dict(iterations=settings.get("iterations", 0),
-                   episodes=settings["envs"] * settings["iterations"] if training else len(trainer.stat_eps),
+                   episodes=trainer.actual_rollouts if training else len(trainer.stat_eps),
                    trainable_parameters=sum(p.numel() for p in trainer.branch.parameters()) if training else 0,
                    counts=dict(getattr(trainer, "counts", {})), control=control,
                    peak_mib=torch.cuda.max_memory_allocated() / 2**20)

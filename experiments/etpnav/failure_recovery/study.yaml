@@ -1,4 +1,4 @@
-title: ETPNav historical fork recovery
+title: ETPNav failure recovery options
 question: Can re-evaluating unchosen historical moves recover navigation failures without degrading SPL?
 protocol: r2r_hfr500
 backend: etpnav_recovery
@@ -14,4 +14,51 @@ variants:
     threshold: 0.5
     lr: 0.0003
     teacher_ratio: 0.5
+    hidden: 32
+  belief:
+    label: BeliefNav adaptation - filter changing evidence for each historical option
+    backbone: etpnav
+    method: belief
+    threshold: 0.5
+    lr: 0.0003
+    teacher_ratio: 0.5
+    hidden: 32
+  anchor:
+    label: LeaP adaptation - return via the last reached fork with a valid alternative
+    backbone: etpnav
+    method: anchor
+    arrival_m: 0.75
+    threshold: 0.5
+    lr: 0.0003
+    teacher_ratio: 0.5
+    hidden: 32
+  repair:
+    label: FLARE adaptation - local repair versus historical return
+    backbone: etpnav
+    method: repair
+    threshold: 0.5
+    lr: 0.0003
+    teacher_ratio: 0.5
+    hidden: 32
+  localize:
+    label: FaultEval adaptation - locate departure fork then choose its exit
+    backbone: etpnav
+    method: localize
+    threshold: 0.5
+    lr: 0.0003
+    teacher_ratio: 0.5
+    hidden: 32
+  counterplay:
+    label: Paired historical intervention and native continuation on train
+    backbone: etpnav
+    method: counterplay
+    threshold: 0.5
+    lr: 0.0003
+    hidden: 32
+  handoff:
+    label: RecoveryChaining adaptation - test local or remote repair then hand back
+    backbone: etpnav
+    method: handoff
+    threshold: 0.5
+    lr: 0.0003
     hidden: 32
