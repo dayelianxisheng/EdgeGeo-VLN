@@ -1,6 +1,7 @@
 """Frozen R1 and DUNE3D, with a shared linear MOVE readout."""
 
 import inspect
+import os
 import textwrap
 import types
 from weakref import WeakKeyDictionary
@@ -15,6 +16,7 @@ from ..components.ige import IGE, POINT_DIM, MAX_POINTS
 from ..components.lg1 import LG1, POSITION, POSITION_FOV, direct_group
 from .local_global import ALL_MOVES, ARMS, LocalGlobalReadout
 from ..components.geometry import FEATURE_SIZE, describe_single_corridor
+from .failure_recovery import FailureRecovery, RecoveryState
 
 
 class MoveReadout(nn.Module):
@@ -96,6 +98,25 @@ def attach_move(trainer, geometry, state):
     native_forward = net.forward
     install_rollout(trainer)
 
+    # Initialize failure recovery module - check both geometry config and environment variables
+    recovery_enabled = (
+        geometry.get("failure_recovery", False) or
+        os.environ.get("EDGEGEO_FAILURE_RECOVERY", "0") == "1"
+    )
+    recovery_config = geometry.get("recovery_config", {})
+    if not recovery_config and os.environ.get("EDGEGEO_FAILURE_RECOVERY", "0") == "1":
+        # Read from environment variables if not in geometry config
+        recovery_config = {
+            "failure_threshold": int(os.environ.get("EDGEGEO_FAILURE_THRESHOLD", "3")),
+            "stall_threshold": int(os.environ.get("EDGEGEO_STALL_THRESHOLD", "5")),
+            "recovery_boost": float(os.environ.get("EDGEGEO_RECOVERY_BOOST", "2.0")),
+        }
+    recovery_module = FailureRecovery(**recovery_config).to(device) if recovery_enabled else None
+    if recovery_module is not None:
+        net.edgegeo_recovery = recovery_module
+        runtime.counts.update(failures_detected=0, recoveries_applied=0)
+    recovery_states = WeakKeyDictionary()  # Per-graph recovery states
+
     def build(_trainer, viewpoints, positions, orientations, task_type):
         result = native_graph(viewpoints, positions, orientations, task_type)
         runtime.update(viewpoints, positions, orientations)
@@ -119,6 +140,12 @@ def attach_move(trainer, geometry, state):
         for i, (current, frame, _, landed, _) in enumerate(runtime.context):
             graph = trainer.gmaps[i]
             past = traveled.setdefault(graph, [])
+
+            # Initialize recovery state for this graph if needed
+            if recovery_module is not None and graph not in recovery_states:
+                recovery_states[graph] = RecoveryState()
+            recovery_state = recovery_states.get(graph) if recovery_module is not None else None
+
             indices, features = [], []
             bank = [] if arm in IGE else None
             with torch.no_grad(), torch.cuda.amp.autocast(enabled=False):
@@ -184,6 +211,33 @@ def attach_move(trainer, geometry, state):
             runtime.counts["candidate_edges"] += len(indices)
 
         adjusted = raw[:, 1:] + torch.stack(deltas)
+
+        # Apply failure recovery adjustments if enabled
+        if recovery_module is not None and recovery_states:
+            for i in range(len(runtime.context)):
+                graph = trainer.gmaps[i]
+                recovery_state = recovery_states.get(graph)
+                if recovery_state is not None:
+                    # Detect failure and apply recovery
+                    current, frame, _, landed, _ = runtime.context[i]
+                    is_failure, failure_type = recovery_module.detect_failure(
+                        recovery_state,
+                        current_candidates=list(range(adjusted.size(1))),
+                        position=landed
+                    )
+                    if is_failure:
+                        runtime.counts["failures_detected"] += 1
+                        recovery_state.triggered = True
+                        recovery_state.recovery_count += 1
+                        # Compute recovery-adjusted scores
+                        # For now, apply a simple downweighting of frequently visited candidates
+                        for j in range(adjusted.size(1)):
+                            cand_visit_count = recovery_state.visited_candidates.get(j, 0)
+                            if cand_visit_count >= recovery_module.failure_threshold:
+                                # Penalize frequently visited candidates to explore alternatives
+                                adjusted[i, j] = adjusted[i, j] - recovery_module.recovery_boost
+                        runtime.counts["recoveries_applied"] += 1
+
         native_choice = raw.argmax(dim=1)
         allowed = direct_group(raw, direct) if direct is not None else legal[:, 1:]
         if adjusted.size(1):

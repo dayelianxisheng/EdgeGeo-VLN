@@ -1,0 +1,25 @@
+title: ETPNav Failure Recovery Branch
+question: Does failure recovery improve R2R-CE navigation success rate while maintaining path efficiency?
+protocol: r2r_single
+backend: custom
+control: baseline
+variants:
+  baseline:
+    label: ETPNav official (frozen) - baseline reference
+    backbone: etpnav
+    dataset: R2R-CE-v1.2-BERTidx
+    policy: data/logs/checkpoints/release_r2r/ckpt.iter12000.pth
+    sampling: baseline
+    train_iterations: 0
+    description: Frozen official weights, 0 training updates - pure evaluation baseline
+  failure_recovery:
+    label: E+C Failure Recovery (500 updates)
+    backbone: etpnav
+    dataset: R2R-CE-v1.2-BERTidx
+    policy: data/logs/checkpoints/release_r2r/ckpt.iter12000.pth
+    branch: failure_recovery
+    train_updates: 500
+    failure_threshold: 3
+    stall_threshold: 5
+    recovery_boost: 2.0
+    description: Add repetition/stalling detection and recovery, train only recovery module
