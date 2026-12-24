@@ -1,186 +1,120 @@
-"""Failure recovery module for ETPNav.
-
-Detects repetition/stalling and adjusts candidate rankings for recovery.
-Based on experiments/etpnav/failure_recovery/README.md protocol.
-"""
-
-from collections import defaultdict
+"""ETPNav historical alternatives. No simulator, geometry adapter or oracle at inference."""
+import math
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Dict
 
 import torch
 from torch import nn
+from torch.nn import functional as F
+
+
+@dataclass
+class Fork:
+    step: int
+    gap: float
+    embedding: torch.Tensor
 
 
 @dataclass
 class RecoveryState:
-    """Per-episode recovery tracking state."""
-    visited_candidates: Dict[int, int] = field(default_factory=lambda: defaultdict(int))
-    step_count: int = 0
-    last_position: Optional[Tuple[float, float, float]] = None
-    consecutive_same: int = 0
-    progress_history: List[float] = field(default_factory=list)
-    triggered: bool = False
-    trigger_step: Optional[int] = None
-    recovery_count: int = 0
+    # Only genuine, unchosen options at a visited fork, keyed by stable ghost ID.
+    alternatives: Dict[str, Dict[str, Fork]] = field(default_factory=dict)
+    interventions: int = 0
+
+
+@dataclass
+class Decision:
+    keep: int
+    indices: list
+    logits: torch.Tensor
+    fronts: list
+
+    def choose(self, threshold):
+        # KEEP has logit 0. A single alternative must beat KEEP and the others.
+        prob, action = self.logits.detach().softmax(0).max(0)
+        k = int(action)
+        return self.indices[k - 1] if k and float(prob) >= threshold else self.keep
+
+    def target(self, teacher):
+        # A teacher choosing a different direct MOVE gives no target for which
+        # direct MOVE to take. It still labels the decision not to backtrack.
+        if teacher <= 0:
+            return None
+        return self.indices.index(teacher) + 1 if teacher in self.indices else 0
 
 
 class FailureRecovery(nn.Module):
-    """Detection and recovery from navigation failures.
+    """Rank past forks against keeping the frozen policy's proposed MOVE."""
 
-    Detects:
-    - Short-cycle repetition (visiting same candidates repeatedly)
-    - Candidate repeated failures (same candidate fails to progress)
-    - Stalling (no progress over multiple steps)
-
-    Recovery:
-    - Adjusts candidate scores when failure is detected
-    - Does NOT use true goal distance or final success/failure for triggering
-    - Allows backing off via existing graph connections
-    """
-
-    def __init__(
-        self,
-        hidden_size: int = 256,
-        failure_threshold: int = 3,
-        stall_threshold: int = 5,
-        recovery_boost: float = 2.0,
-    ):
+    def __init__(self, width=768, hidden=32):
         super().__init__()
-        self.failure_threshold = failure_threshold  # Repeated visit threshold
-        self.stall_threshold = stall_threshold  # No progress threshold
-        self.recovery_boost = recovery_boost  # Score adjustment strength
+        self.project = nn.Sequential(nn.LayerNorm(width), nn.Linear(width, hidden), nn.ReLU())
+        self.rank = nn.Sequential(nn.Linear(4 * hidden + 6, hidden), nn.ReLU(),
+                                  nn.Linear(hidden, 1))
+        # Exact KEEP on ties. A fresh branch never overrides the base policy.
+        nn.init.zeros_(self.rank[-1].weight)
+        nn.init.zeros_(self.rank[-1].bias)
 
-        # Learnable recovery scoring network
-        self.recovery_mlp = nn.Sequential(
-            nn.Linear(6, hidden_size),  # visit_count, step_count, progress, consecutive_same, triggered_count, recovery_count
-            nn.ReLU(),
-            nn.Linear(hidden_size, 1),
-        )
-        nn.init.zeros_(self.recovery_mlp[-1].weight)
-        nn.init.zeros_(self.recovery_mlp[-1].bias)
+    def score(self, state, graph, current, ids, raw, embeddings, step):
+        """Use only information observable before executing this action."""
+        scores = raw.detach().float().tolist()
+        best = int(raw.argmax())
+        if best == 0 or not state.alternatives:
+            return None
+        indices, fronts, old, features = [], [], [], []
+        by_id = {v: j for j, v in enumerate(ids)}
+        for j, ghost in enumerate(ids):
+            if j == 0 or j == best or ghost not in state.alternatives:
+                continue
+            if ghost not in graph.ghost_fronts or not math.isfinite(scores[j]):
+                continue
+            # Use exactly the anchor the native controller will traverse.
+            _, front = graph.front_to_ghost_dist(ghost)
+            if front == current or front not in graph.shortest_dist[current]:
+                continue
+            fork = state.alternatives[ghost].get(front)
+            if fork is None:
+                continue
+            indices.append(j)
+            fronts.append(front)
+            old.append(fork.embedding)
+            features.append([
+                (scores[j] - scores[best]) / 10., fork.gap / 10.,
+                (step - fork.step) / 15., graph.shortest_dist[current][front] / 10.,
+                (scores[best] - scores[0]) / 10., step / 15.,
+            ])
+        if not indices:
+            return None
+        # gmap_embeds are already conditioned on the full instruction.
+        x = embeddings.detach().float()
+        count = len(indices)
+        rows = torch.stack([x[indices], x[[by_id[v] for v in fronts]],
+                            torch.stack(old), x[best].expand(count, -1)], dim=1)
+        encoded = self.project(rows).flatten(1)
+        changes = self.rank(torch.cat([encoded, x.new_tensor(features)], dim=-1)).flatten()
+        return Decision(best, indices, torch.cat([changes.new_zeros(1), changes]), fronts)
 
-    def detect_failure(
-        self,
-        state: RecoveryState,
-        current_candidates: List[int],
-        position: Tuple[float, float, float],
-    ) -> Tuple[bool, str]:
-        """Detect if agent is in failure state.
-
-        Returns: (is_failure, failure_type)
-        """
-        state.step_count += 1
-
-        # Update position history
-        if state.last_position is not None:
-            dx = position[0] - state.last_position[0]
-            dz = position[2] - state.last_position[2]
-            progress = (dx**2 + dz**2) ** 0.5
-            state.progress_history.append(progress)
-            state.consecutive_same = state.consecutive_same + 1 if progress < 0.1 else 0
-        state.last_position = position
-
-        # Count candidate visits
-        for cand in current_candidates:
-            state.visited_candidates[cand] += 1
-
-        # Check for short-cycle repetition
-        for cand, count in state.visited_candidates.items():
-            if count >= self.failure_threshold * 2:
-                return True, "repetition"
-
-        # Check for stalling (no progress for N steps)
-        if state.consecutive_same >= self.stall_threshold:
-            return True, "stalling"
-
-        return False, ""
-
-    def compute_recovery_scores(
-        self,
-        state: RecoveryState,
-        candidate_ids: torch.Tensor,
-        candidate_positions: torch.Tensor,
-        candidate_scores: torch.Tensor,
-        legal_mask: torch.Tensor,
-    ) -> torch.Tensor:
-        """Compute recovery-adjusted scores for candidates.
-
-        Args:
-            state: Per-episode recovery state
-            candidate_ids: Candidate node IDs (batch_size, num_candidates)
-            candidate_positions: Candidate positions (batch_size, num_candidates, 3)
-            candidate_scores: Original candidate scores (batch_size, num_candidates)
-            legal_mask: Legal move mask (batch_size, num_candidates)
-
-        Returns:
-            Adjusted scores with recovery bonus
-        """
-        batch_size, num_candidates = candidate_ids.shape
-        device = candidate_ids.device
-
-        # Build recovery features
-        features = []
-        for b in range(batch_size):
-            row_features = []
-            for c in range(num_candidates):
-                if not legal_mask[b, c]:
-                    row_features.append(torch.zeros(6, device=device))
-                    continue
-
-                cand_id = candidate_ids[b, c].item()
-                visit_count = state.visited_candidates.get(cand_id, 0)
-
-                # Features for recovery prediction
-                feat = torch.tensor([
-                    visit_count / (self.failure_threshold * 3),  # normalized visit count
-                    state.step_count / 50.0,  # normalized step count
-                    state.progress_history[-1] if state.progress_history else 0.0,
-                    state.consecutive_same / self.stall_threshold,
-                    state.recovery_count / 5.0,  # prior recovery attempts
-                    1.0 if state.triggered else 0.0,  # already triggered
-                ], device=device)
-                row_features.append(feat)
-            features.append(torch.stack(row_features))
-
-        features = torch.stack(features)  # (batch, candidates, 6)
-
-        # Get recovery adjustments
-        with torch.cuda.amp.autocast(enabled=False):
-            recovery_logits = self.recovery_mlp(features.float()).squeeze(-1)  # (batch, candidates)
-
-        # Apply recovery adjustment only to legal candidates
-        recovery_adjustment = torch.sigmoid(recovery_logits) * self.recovery_boost
-
-        # Only apply to candidates that have been visited before (potential loops)
-        for b in range(batch_size):
-            for c in range(num_candidates):
-                if not legal_mask[b, c]:
-                    continue
-                cand_id = candidate_ids[b, c].item()
-                if state.visited_candidates.get(cand_id, 0) < self.failure_threshold:
-                    recovery_adjustment[b, c] = 0.0
-
-        adjusted_scores = candidate_scores + recovery_adjustment
-        return adjusted_scores
-
-    def reset_episode(self, state: RecoveryState):
-        """Reset state for new episode."""
-        state.visited_candidates.clear()
-        state.step_count = 0
-        state.last_position = None
-        state.consecutive_same = 0
-        state.progress_history.clear()
-        state.triggered = False
-        state.trigger_step = None
-        state.recovery_count = 0
+    @staticmethod
+    def remember(state, graph, current, ids, raw, embeddings, step, executed):
+        """Call after sampling, including teacher forcing. Visibility is not a visit."""
+        if executed <= 0:
+            return
+        chosen = ids[executed]
+        state.alternatives = {k: v for k, v in state.alternatives.items()
+                              if k in graph.ghost_fronts and k != chosen}
+        scores = raw.detach().float().tolist()
+        for j, ghost in enumerate(ids):
+            if j == 0 or ghost == chosen or current not in graph.ghost_fronts.get(ghost, ()):
+                continue
+            if not math.isfinite(scores[j]):
+                continue
+            state.alternatives.setdefault(ghost, {})[current] = Fork(
+                step, scores[j] - scores[executed], embeddings[j].detach().float().clone())
 
 
-def create_recovery_module(config: dict) -> FailureRecovery:
-    """Create failure recovery module from config."""
-    return FailureRecovery(
-        hidden_size=config.get("recovery_hidden", 256),
-        failure_threshold=config.get("failure_threshold", 3),
-        stall_threshold=config.get("stall_threshold", 5),
-        recovery_boost=config.get("recovery_boost", 2.0),
-    )
+def recovery_loss(examples):
+    # Each eligible decision is one listwise choice. No padding or STOP class.
+    if not examples:
+        raise ValueError("No supervised historical choices in this batch")
+    return torch.stack([-F.log_softmax(scores, dim=0)[target]
+                        for scores, target in examples]).mean()

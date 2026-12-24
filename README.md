@@ -21,7 +21,7 @@ python scripts/experiment.py plan local_global/both --phase eval
 | 目录 | 内容 | 当前可运行范围 |
 |---|---|---|
 | [baselines](experiments/baselines/official/study.yaml) | ETPNav 主基线、ETP-R1 SFT/RFT 原版对照 | 官方单卡评估 |
-| [etpnav](experiments/etpnav/README.md) | 新一轮 ETPNav 方法方案 | 已有原版基线，方法入口待接入 |
+| [etpnav](experiments/etpnav/README.md) | 新一轮 ETPNav 方法方案 | 已接入历史分叉恢复单分支 |
 | [etp_r1](experiments/README.md#etp-r1-历史方案) | 几何消融、几何特征、指令进度、点云查询、局部与全局打分 | ETP-R1 微调与评估 |
 | [prototypes](experiments/prototypes/future/study.yaml) | P1–P5 候选未来预测 | CPU 合成审计 |
 

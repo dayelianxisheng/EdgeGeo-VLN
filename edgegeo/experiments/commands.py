@@ -93,6 +93,23 @@ def make_plan(spec, upstream, output, checkpoint=None, dune=None, manifest=None)
             if dune:
                 raise ValueError("Evaluate the trained adapter, not an encoder initialization")
             argv += ["--checkpoint", str(checkpoint or "<ADAPTER_CHECKPOINT>")]
+    elif backend == "etpnav_recovery":
+        from .catalog import resolve
+        if task != "r2r" or options["backbone"] != "etpnav" or dune or manifest:
+            raise ValueError("ETPNav recovery requires the native R2R split and no geometry inputs")
+        model = "etpnav"
+        policy = resolve("official/etpnav", "eval")["variant"]["policy"]
+        control = options.get("sampling") == "baseline"
+        if control and phase != "eval" or checkpoint and (phase != "eval" or control):
+            raise ValueError("Only recovery evaluation accepts a trained recovery checkpoint")
+        script = Path(spec["study_directory"]) / "run.py"
+        plan["inputs_config"] = [str(script), str(script.with_name("study.yaml")),
+                                 str(ROOT / "edgegeo/methods/failure_recovery.py")]
+        argv += [str(script), "--plan", str(output / "plan.json")]
+        if phase == "train":
+            plan["settings"] = dict(params, gradient_accumulation=1)
+        elif not control:
+            argv += ["--checkpoint", str(checkpoint or "<RECOVERY_CHECKPOINT>")]
     elif backend == "custom":
         # Each exploratory study owns its Python entry point and its own options.
         if checkpoint or dune or manifest:

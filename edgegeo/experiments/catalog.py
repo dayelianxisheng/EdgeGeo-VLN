@@ -31,7 +31,10 @@ def identifier(name):
 
 def catalog(root=ROOT):
     directory = root / "experiments"
-    paths = sorted([*directory.glob("*/study.yaml"), *directory.glob("*/*/study.yaml")])
+    # A group-level outline is not an executable study. Keep legacy ungrouped studies.
+    standalone = [p for p in directory.glob("*/study.yaml")
+                  if p.parent.name not in EXPERIMENT_GROUPS]
+    paths = sorted([*standalone, *directory.glob("*/*/study.yaml")])
     seen = set()
     for path in paths:
         group = path.parent.parent.name if path.parent.parent != directory else "ungrouped"
@@ -55,7 +58,7 @@ def catalog(root=ROOT):
 
 def available_phases(study, variant, root=ROOT):
     protocol = mapping(root / "configs/protocols" / (identifier(study["protocol"]) + ".yaml"))
-    if study["backend"] == "official" or (study["backend"] == "adapter" and variant.get("sampling") == "baseline"):
+    if study["backend"] == "official" or (study["backend"] in ("adapter", "etpnav_recovery") and variant.get("sampling") == "baseline"):
         return ("eval",)
     return tuple(phase for phase in ("train", "eval", "audit") if phase in protocol)
 

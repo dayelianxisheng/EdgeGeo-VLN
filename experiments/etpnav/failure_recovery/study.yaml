@@ -1,25 +1,17 @@
-title: ETPNav Failure Recovery Branch
-question: Does failure recovery improve R2R-CE navigation success rate while maintaining path efficiency?
+title: ETPNav historical fork recovery
+question: Can re-evaluating unchosen historical moves recover navigation failures without degrading SPL?
 protocol: r2r_single
-backend: custom
+backend: etpnav_recovery
 control: baseline
 variants:
   baseline:
-    label: ETPNav official (frozen) - baseline reference
+    label: Frozen official ETPNav, unmodified action selection
     backbone: etpnav
-    dataset: R2R-CE-v1.2-BERTidx
-    policy: data/logs/checkpoints/release_r2r/ckpt.iter12000.pth
     sampling: baseline
-    train_iterations: 0
-    description: Frozen official weights, 0 training updates - pure evaluation baseline
   failure_recovery:
-    label: E+C Failure Recovery (500 updates)
+    label: E+C historical fork reranking
     backbone: etpnav
-    dataset: R2R-CE-v1.2-BERTidx
-    policy: data/logs/checkpoints/release_r2r/ckpt.iter12000.pth
-    branch: failure_recovery
-    train_updates: 500
-    failure_threshold: 3
-    stall_threshold: 5
-    recovery_boost: 2.0
-    description: Add repetition/stalling detection and recovery, train only recovery module
+    threshold: 0.5
+    lr: 0.0003
+    teacher_ratio: 0.5
+    hidden: 32

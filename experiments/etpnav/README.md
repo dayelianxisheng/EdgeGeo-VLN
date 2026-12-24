@@ -11,9 +11,9 @@
 | E | 无，原版 [ETPNav](../../docs/etpnav-baseline.md) | 对照每条指令的成败、停止位置和路径长度 |
 | E+A | [任务进度记忆](task_progress/README.md) | 同一动作在指令的不同阶段，能否在恰当时刻切换目标？ |
 | E+B | [候选未来预测](future_prediction/README.md) | 两条边当前都能走，能否提前选出更符合后续指令的一条？ |
-| E+C | [失败恢复](failure_recovery/README.md) | 发生重复或停滞后，能否及时改选，同时减少对正常行进的干扰？ |
+| E+C | [失败恢复](failure_recovery/README.md) | 能否从先前放弃的分叉中选回正确路线，同时减少误干预？ |
 
-建议先做 A。它可以直接检查进度切换是否改变候选排序，后续也能用来检验当前子指令是否有助于选择相关的几何证据。B、C 各自从 E 起步，不继承 A 的权重。
+当前优先验证 C 的独立收益。A、B 暂为设计方案。
 
 ### 拟用实验协议
 
@@ -30,4 +30,4 @@
 - E+T+G 对 E+G 检查几何存在时 T 的独立价值是否仍然成立。
 - 对照两次加入 G 的收益，即比较联合组相对 E+T 的变化和几何组相对 E 的变化，判断两路有无额外交互收益。仅凭联合组优于原版不能认定两路互补。
 
-当前为研究设计。已验证的可运行入口为原版 [baseline](../baselines/official/study.yaml)。各方法完成接入后再增加对应的 `study.yaml` 和运行入口。[实验方案索引](../README.md)
+原版 [baseline](../baselines/official/study.yaml) 与 [C 的独立训练和评估](failure_recovery/README.md) 已接入。[实验方案索引](../README.md)

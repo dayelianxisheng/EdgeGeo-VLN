@@ -54,6 +54,7 @@ def main():
     for action in ("plan", "check", "run"):
         p = sub.add_parser(action)
         p.add_argument("name")
+        p.add_argument("--smoke", action="store_true", help="ETPNav recovery only: 1 update or 8 eval episodes")
         p.add_argument("--phase", choices=["train", "eval", "audit"], default="eval")
         p.add_argument("--id", required=action == "run", default="preview")
         for flag in ("upstream", "checkpoint", "dune-checkpoint", "manifest"):
@@ -64,6 +65,14 @@ def main():
         return
     try:
         spec = resolve(args.name, args.phase)
+        if args.smoke:
+            if spec["backend"] != "etpnav_recovery":
+                raise ValueError("--smoke is specific to ETPNav recovery")
+            spec["smoke"] = True
+            if args.phase == "train":
+                spec["settings"].update(iterations=1, warmup=0)
+            else:
+                spec["settings"].update(episodes=8, routes=None)
         model = spec["variant"].get("backbone", "etp_r1")
         key = "EDGEGEO_" + model.upper() + "_ROOT"
         root = args.upstream or os.environ.get(key)

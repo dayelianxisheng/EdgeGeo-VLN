@@ -1,174 +1,246 @@
-"""Custom experiment entry point for ETPNav failure recovery training.
-
-This script fine-tunes the failure recovery module while keeping the official
-ETPNav weights frozen, following the protocol in ../failure_recovery/README.md.
-"""
-
+"""Isolated, single-GPU ETPNav recovery. Called by scripts/experiment.py."""
+import argparse
+from collections import Counter, defaultdict
+import inspect
 import json
 import os
-import sys
 from pathlib import Path
-import subprocess
+import random
+import sys
+import textwrap
+from weakref import WeakKeyDictionary
 
 import torch
 
-# Add project root to path
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(PROJECT_ROOT))
+ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT))
+from edgegeo.methods.failure_recovery import FailureRecovery, RecoveryState, recovery_loss
+
+VERSION = "historical-fork-v1"
+
+
+def write(path, data, append=False):
+    with path.open("a" if append else "w") as stream:
+        print(json.dumps(data, allow_nan=False), file=stream)
+
+
+def wrap_rollout(native):
+    """Only intercept the final action. Native STOP probabilities stay bit-identical."""
+    source = textwrap.dedent(inspect.getsource(native))
+    site = "cpu_a_t = a_t.cpu().numpy()"
+    if source.count(site) != 1 or native.__closure__:
+        raise RuntimeError("Unrecognized ETPNav rollout revision")
+    hook = ("a_t = self.recover(mode, stepk, cur_vp, nav_inputs, nav_outs, a_t, "
+            "teacher_actions if mode == 'train' else None)")
+    indent = source.split(site)[0].splitlines()[-1]
+    namespace = {}
+    exec(compile(source.replace(site, hook + "\n" + indent + site),
+                 "<pinned ETPNav rollout + recovery>", "exec"), native.__globals__, namespace)
+    return namespace[native.__name__]
+
+
+def load_branch(path, plan, branch):
+    state = torch.load(str(path), map_location="cpu")
+    if (state["format"] != VERSION or state["policy_sha256"] != plan["policy_sha256"]
+            or state["variant"] != plan["variant"] or not state["updates"]):
+        raise ValueError("Recovery checkpoint does not match this policy and configuration")
+    if state["smoke"] and not plan.get("smoke"):
+        raise ValueError("Smoke weights cannot be used for formal evaluation")
+    branch.load_state_dict(state["branch"], strict=True)
+    if not all(torch.isfinite(p).all() for p in branch.parameters()):
+        raise ValueError("Invalid recovery weights")
+    return state["updates"]
+
+
+class RecoveryMixin:
+    def _initialize_policy(self, *args, **kwargs):
+        iteration = super()._initialize_policy(*args, **kwargs)
+        if iteration != 12000:
+            raise RuntimeError("Official ETPNav policy was not loaded")
+        self.policy.requires_grad_(False).eval()
+        self.waypoint_predictor.requires_grad_(False).eval()
+        self.optimizer = None
+        with torch.random.fork_rng(devices=[]):
+            self.branch = FailureRecovery(hidden=self.options["hidden"]).to(self.device)
+        self.branch.train(self.training_branch)
+        if not self.training_branch:
+            print("Restored recovery update", load_branch(self.weights, self.plan, self.branch))
+        self.states = WeakKeyDictionary()
+        self.counts = Counter()
+        self.examples = []
+        return iteration
+
+    def recover(self, mode, step, current, inputs, outputs, actions, teachers):
+        if step == self.max_len - 1:  # forced termination, regardless of MOVE logits
+            return actions
+        training = mode == "train"
+        result = actions.clone()
+        eps = self.envs.current_episodes()
+        for i, graph in enumerate(self.gmaps):
+            episode = str(eps[i].episode_id)
+            if step == 0:
+                self.rollout_ids.append(episode)
+            state = self.states.setdefault(graph, RecoveryState())
+            ids = inputs["gmap_vp_ids"][i]
+            raw = outputs["global_logits"][i]
+            embeddings = outputs["gmap_embeds"][i]
+            actual = int(actions[i])
+            if actual <= 0 and not training:
+                continue
+            self.counts["decisions"] += 1
+            decision = self.branch.score(state, graph, current[i], ids, raw, embeddings, step)
+            if decision is not None:
+                self.counts["eligible"] += 1
+                if training:
+                    target = decision.target(int(teachers[i]))
+                    if target is not None:
+                        self.examples.append((decision.logits, target))
+                        self.counts["historical_targets" if target else "keep_targets"] += 1
+                else:
+                    if actual != decision.keep:
+                        raise RuntimeError("Unexpected non-greedy native evaluation")
+                    selected = decision.choose(self.options["threshold"]) if not state.interventions else actual
+                    if selected != actual:
+                        self.counts["interventions"] += 1
+                        state.interventions += 1
+                        result[i] = selected
+                    write(self.output / "decisions.jsonl", dict(
+                        episode=episode, step=step + 1, current=current[i], native=ids[actual],
+                        alternatives=[ids[j] for j in decision.indices], fronts=decision.fronts,
+                        probabilities_keep_first=decision.logits.softmax(0).tolist(),
+                        executed=ids[selected], changed=selected != actual), True)
+                    actual = selected
+            self.branch.remember(state, graph, current[i], ids, raw, embeddings, step, actual)
+        return result
+
+    def train(self):
+        # Keep the upstream mixed teacher / sampled-policy trajectories.
+        # Only the head learns. Labels never enter the online feature builder.
+        self._set_config()
+        obs, acts = self._init_envs()
+        self._initialize_policy(self.config, True, observation_space=obs, action_space=acts)
+        params = list(self.branch.parameters())
+        optimizer = torch.optim.AdamW(params, lr=self.options["lr"])
+        settings = self.plan["settings"]
+        self.logs = defaultdict(list)
+        updates = settings["iterations"]
+        for step in range(1, updates + 1):
+            before = self.counts.copy()
+            self.examples.clear()
+            self.loss = 0.
+            self.rollout_ids.clear()
+            optimizer.zero_grad(set_to_none=True)
+            self.rollout("train", 1., self.options["teacher_ratio"])
+            if len(self.rollout_ids) != settings["envs"]:
+                raise RuntimeError("Incomplete training rollout batch")
+            loss = recovery_loss(self.examples)
+            loss.backward()
+            norm = torch.nn.utils.clip_grad_norm_(params, 1.)
+            if not torch.isfinite(loss) or not torch.isfinite(norm) or norm.item() == 0:
+                raise RuntimeError("Missing or non-finite recovery gradient")
+            if any(p.grad is not None for p in self.policy.parameters()):
+                raise RuntimeError("Unexpected policy gradient")
+            group = optimizer.param_groups[0]
+            group["lr"] = self.options["lr"] * min(1., step / max(settings["warmup"], 1))
+            optimizer.step()
+            row = dict(update=step, loss=loss.item(), grad_norm=norm.item(), lr=group["lr"],
+                       episodes=self.rollout_ids, rollouts=step * settings["envs"],
+                       supervised=len(self.examples), counts=self.counts - before,
+                       peak_mib=torch.cuda.max_memory_allocated() / 2**20)
+            write(self.output / "updates.jsonl", row, True)
+            print(json.dumps(row), flush=True)
+            if step % 50 == 0 or step == updates:
+                path = self.output / ("recovery.step%d.pt" % step)
+                state = dict(format=VERSION, policy_sha256=self.plan["policy_sha256"],
+                             variant=self.options, updates=step, smoke=self.plan.get("smoke", False),
+                             branch=self.branch.state_dict())
+                torch.save(state, str(path.with_suffix(".tmp")))
+                path.with_suffix(".tmp").replace(path)
+        self.envs.close()
 
 
 def main():
-    """Entry point for failure recovery experiment."""
-    import argparse
-    parser = argparse.ArgumentParser(description="ETPNav Failure Recovery Experiment")
-    parser.add_argument("--plan", type=Path, required=True, help="Plan JSON file from experiment.py")
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--plan", type=Path, required=True)
+    parser.add_argument("--checkpoint", type=Path)
+    parser.add_argument("--check-config", action="store_true")
     args = parser.parse_args()
-
-    # Load plan configuration
     plan = json.loads(args.plan.read_text())
+    root, output = Path(plan["upstream"]), Path(plan["output"])
+    opts, settings = plan["variant"], plan["settings"]
+    control = opts.get("sampling") == "baseline"
+    training = plan["phase"] == "train"
+    if training and control or (args.checkpoint and (control or training)):
+        raise ValueError("Invalid baseline/adapter combination")
+    if not training and not control and not args.checkpoint and not args.check_config:
+        raise ValueError("Missing trained recovery checkpoint")
+    os.chdir(root)
+    sys.path.insert(0, str(root))
+    import run as native
+    import numpy as np
+    from vlnce_baselines.ss_trainer_ETP import RLTrainer
+    from vlnce_baselines.config.default import get_config
 
-    # Extract configuration
-    phase = plan["phase"]
-    variant = plan["variant"]
-    settings = plan["settings"]
-    upstream = Path(plan["upstream"])
-    output = Path(plan["output"])
-
-    # Get failure recovery parameters
-    train_iterations = variant.get("train_iterations", 500)
-    failure_threshold = variant.get("failure_threshold", 3)
-    stall_threshold = variant.get("stall_threshold", 5)
-    recovery_boost = variant.get("recovery_boost", 2.0)
-    policy_path = variant.get("policy", "")
-
-    print(f"=== ETPNav Failure Recovery Experiment ===")
-    print(f"Phase: {phase}")
-    print(f"Train iterations: {train_iterations}")
-    print(f"Failure threshold: {failure_threshold}")
-    print(f"Stall threshold: {stall_threshold}")
-    print(f"Recovery boost: {recovery_boost}")
-    print(f"Upstream: {upstream}")
-    print(f"Output: {output}")
-    print()
-
-    output.mkdir(parents=True, exist_ok=True)
-
-    if phase == "train":
-        run_training(upstream, output, settings, train_iterations,
-                     failure_threshold, stall_threshold, recovery_boost, policy_path)
-    elif phase == "eval":
-        run_evaluation(upstream, output, settings, policy_path,
-                       failure_threshold, stall_threshold, recovery_boost)
+    cfg = get_config("run_r2r/iter_train.yaml")
+    cfg.defrost()
+    cfg.local_rank = 0
+    cfg.GPU_NUMBERS = 1
+    cfg.TORCH_GPU_IDS = [0]
+    cfg.SIMULATOR_GPU_IDS = [0]
+    cfg.NUM_ENVIRONMENTS = settings["envs"]
+    cfg.TASK_CONFIG.SEED = settings["seed"]
+    cfg.TASK_CONFIG.SIMULATOR.HABITAT_SIM_V0.ALLOW_SLIDING = True
+    cfg.IL.back_algo = "control"
+    cfg.IL.load_from_ckpt = True
+    cfg.IL.ckpt_to_load = str(root / plan["policy"])
+    cfg.IL.batch_size = settings["envs"]
+    cfg.EVAL.CKPT_PATH_DIR = cfg.IL.ckpt_to_load
+    cfg.VIDEO_OPTION = []
+    cfg.RESULTS_DIR = str(output / "result")
+    cfg.CHECKPOINT_FOLDER = str(output / "checkpoints")
+    cfg.TENSORBOARD_DIR = str(output / "tb")
+    if training:
+        if cfg.TASK_CONFIG.DATASET.SPLIT != "train" or settings["split"] != "train":
+            raise ValueError("Training split mismatch")
+        cfg.IL.iters = settings["iterations"]
     else:
-        raise ValueError(f"Unsupported phase: {phase}")
-
-    print(f"\n=== Complete ===")
-
-
-def run_training(upstream, output, settings, iterations, failure_threshold, stall_threshold, recovery_boost, policy_path):
-    """Run failure recovery training."""
-    from edgegeo.cli import initialize_upstream
-
-    # Initialize upstream
-    initialize_upstream(str(upstream))
-
-    # Training command using adapter backend pattern
-    train_script = upstream / "scripts" / "train.py"
-    if not train_script.exists():
-        print(f"Error: train.py not found at {train_script}", file=sys.stderr)
-        # Fall back to local train.py
-        train_script = PROJECT_ROOT / "scripts" / "train.py"
-
-    envs = settings.get("envs", 8)
-    seed = settings.get("seed", 61)
-
-    # Build training command
-    cmd = [
-        sys.executable, "-u", str(train_script),
-        "--config", str(upstream / "run_r2r/iter_train.yaml"),
-        "--etp-root", str(upstream),
-        "--output", str(output / "checkpoints"),
-        "--envs", str(envs),
-        "--seed", str(seed),
-        "--geometry-ablation", "move-local",
-        "--iterations", str(iterations),
-    ]
-
-    # Set environment variables for failure recovery
-    env = os.environ.copy()
-    env["EDGEGEO_FAILURE_RECOVERY"] = "1"
-    env["EDGEGEO_FAILURE_THRESHOLD"] = str(failure_threshold)
-    env["EDGEGEO_STALL_THRESHOLD"] = str(stall_threshold)
-    env["EDGEGEO_RECOVERY_BOOST"] = str(recovery_boost)
-
-    print(f"Running training: {' '.join(cmd)}")
-    print(f"Environment: EDGEGEO_FAILURE_RECOVERY=1, threshold={failure_threshold}, stall={stall_threshold}")
-    print()
-
-    result = subprocess.run(cmd, env=env, cwd=str(upstream))
-
-    if result.returncode != 0:
-        print(f"Training failed with code {result.returncode}", file=sys.stderr)
-        sys.exit(result.returncode)
-
-    print(f"Training complete. Checkpoints saved to {output / 'checkpoints'}")
-
-
-def run_evaluation(upstream, output, settings, policy_path, failure_threshold, stall_threshold, recovery_boost):
-    """Run evaluation."""
-    from edgegeo.cli import initialize_upstream
-
-    # Initialize upstream
-    initialize_upstream(str(upstream))
-
-    # Evaluation parameters
-    split = settings.get("split", "val_unseen")
-    episodes = settings.get("episodes", 1839)
-    envs = settings.get("envs", 8)
-    seed = settings.get("seed", 100)
-
-    # Use policy path if provided, otherwise use upstream's official checkpoint
-    if policy_path:
-        ckpt_path = upstream / policy_path
+        cfg.EVAL.SPLIT = settings["split"]
+        cfg.EVAL.EPISODE_COUNT = settings["episodes"]
+        cfg.EVAL.SAVE_RESULTS = True
+    cfg.freeze()
+    if native.baseline_registry.get_trainer(cfg.TRAINER_NAME) is not RLTrainer:
+        raise RuntimeError("Wrong ETPNav trainer")
+    trainer_type = RLTrainer
+    if not control:
+        class RecoveryTrainer(RecoveryMixin, RLTrainer):
+            rollout = wrap_rollout(RLTrainer.rollout)
+        trainer_type = RecoveryTrainer
+    if args.check_config:
+        if args.checkpoint:
+            load_branch(args.checkpoint, plan, FailureRecovery(hidden=opts["hidden"]))
+        print("ETPNav config OK", trainer_type.__name__, cfg.IL.ckpt_to_load)
+        return
+    for directory in (cfg.RESULTS_DIR, cfg.CHECKPOINT_FOLDER, cfg.TENSORBOARD_DIR):
+        Path(directory).mkdir(parents=True, exist_ok=True)
+    random.seed(settings["seed"])
+    np.random.seed(settings["seed"])
+    torch.manual_seed(settings["seed"])
+    torch.backends.cudnn.benchmark = False
+    torch.set_num_threads(1)
+    trainer = trainer_type(cfg)
+    trainer.plan, trainer.options, trainer.output = plan, opts, output
+    trainer.training_branch, trainer.weights, trainer.rollout_ids = training, args.checkpoint, []
+    if training:
+        trainer.train()
     else:
-        ckpt_path = upstream / "data/logs/checkpoints/release_r2r/ckpt.iter12000.pth"
-
-    eval_script = upstream / "scripts" / "evaluate.py"
-    if not eval_script.exists():
-        eval_script = PROJECT_ROOT / "scripts" / "evaluate.py"
-
-    run_id = f"failure_recovery_eval_{split}"
-
-    cmd = [
-        sys.executable, "-u", str(eval_script),
-        "--config", str(upstream / "run_r2r/iter_train.yaml"),
-        "--checkpoint", str(ckpt_path),
-        "--etp-root", str(upstream),
-        "--output", str(output / "result"),
-        "--split", split,
-        "--envs", str(envs),
-        "--seed", str(seed),
-    ]
-
-    # Set environment variables for failure recovery
-    env = os.environ.copy()
-    env["EDGEGEO_FAILURE_RECOVERY"] = "1"
-    env["EDGEGEO_FAILURE_THRESHOLD"] = str(failure_threshold)
-    env["EDGEGEO_STALL_THRESHOLD"] = str(stall_threshold)
-    env["EDGEGEO_RECOVERY_BOOST"] = str(recovery_boost)
-
-    print(f"Running evaluation: {' '.join(cmd)}")
-    print(f"Checkpoint: {ckpt_path}")
-    print(f"Split: {split}, Episodes: {episodes}")
-    print()
-
-    result = subprocess.run(cmd, env=env, cwd=str(upstream))
-
-    if result.returncode != 0:
-        print(f"Evaluation failed with code {result.returncode}", file=sys.stderr)
-        sys.exit(result.returncode)
-
-    print(f"Evaluation complete. Results saved to {output / 'result'}")
+        trainer.eval()
+    summary = dict(iterations=settings.get("iterations", 0),
+                   episodes=settings["envs"] * settings["iterations"] if training else len(trainer.stat_eps),
+                   trainable_parameters=sum(p.numel() for p in trainer.branch.parameters()) if training else 0,
+                   counts=dict(getattr(trainer, "counts", {})), control=control,
+                   peak_mib=torch.cuda.max_memory_allocated() / 2**20)
+    print(json.dumps(summary))
+    write(output / "recovery.json", summary)
 
 
 if __name__ == "__main__":

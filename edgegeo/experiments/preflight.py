@@ -23,7 +23,15 @@ def check(plan):
             index = verified_cmd.index(flag)
             del verified_cmd[index:index + 2]
     hashes = check_files(dict(plan, argv=verified_cmd))
-    if plan["backend"] == "official":
+    if plan["backend"] == "etpnav_recovery":
+        from tempfile import TemporaryDirectory
+        import json
+        with TemporaryDirectory() as temp:
+            path = Path(temp) / "plan.json"
+            path.write_text(json.dumps(plan))
+            verified_cmd[verified_cmd.index("--plan") + 1] = str(path)
+            subprocess.run(verified_cmd + ["--check-config"], cwd=ROOT, check=True)
+    elif plan["backend"] == "official":
         os.chdir(root)
         sys.path.insert(0, str(root))
         import run  # noqa: F401  Keep the release's native import order.

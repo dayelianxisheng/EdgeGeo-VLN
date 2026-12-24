@@ -110,7 +110,16 @@ def execute(plan):
                 code = process.wait()
                 if code:
                     raise subprocess.CalledProcessError(code, plan["argv"])
-            if plan["backend"] == "official":
+            if plan["backend"] == "etpnav_recovery":
+                summary = json.loads((out / "recovery.json").read_text())
+                for field in ("iterations", "episodes"):
+                    if field in plan["settings"] and summary[field] != plan["settings"][field]:
+                        raise RuntimeError("Incomplete recovery run: " + field)
+                if plan["phase"] == "eval" and not plan.get("smoke"):
+                    from .results import audit_official
+                    result = audit_official(plan)
+                    (out / "report.json").write_text(json.dumps(result, indent=2) + "\n")
+            elif plan["backend"] == "official":
                 from .results import audit_official
                 result = audit_official(plan)
                 (out / "report.json").write_text(json.dumps(result, indent=2) + "\n")
