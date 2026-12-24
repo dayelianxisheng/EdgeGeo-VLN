@@ -5,7 +5,7 @@
 | 位置 | 用途 | 入口 |
 |---|---|---|
 | [baselines/official](baselines/official/study.yaml) | 固定公开权重的原版复现，提供同底座对照 | `baseline`、`official/etpnav`、`official/etp_r1_sft`、`official/etp_r1_rft` |
-| [etpnav](etpnav/README.md) | 局部几何为共用分支，第二路分别研究任务进度记忆、未来预测和失败恢复 | 原版评估已验证，方法入口待接入 |
+| [etpnav](etpnav/README.md) | 任务进度记忆、未来预测、失败恢复分别对照原版，独立获益后再结合局部几何 | 原版评估已验证，方法入口待接入 |
 
 ## ETP-R1 历史方案
 
