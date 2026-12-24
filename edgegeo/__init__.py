@@ -1,1 +1,1 @@
-"""Candidate-edge depth geometry for VLN-CE."""
+"""Shared components, navigation methods, and experiment tools for VLN-CE."""

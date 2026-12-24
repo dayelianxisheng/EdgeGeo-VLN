@@ -2,12 +2,15 @@
 
 import argparse
 from pathlib import Path
+import sys
 
 import numpy as np
 import torch
 from torch.nn import functional as F
 
-from edgegeo.dune3d import Dune3D, analytic_distance, analytic_dual
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from edgegeo.components.dune3d import Dune3D, analytic_distance, analytic_dual
 from edgegeo.io import write_json
 
 

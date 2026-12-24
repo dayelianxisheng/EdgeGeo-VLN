@@ -1,8 +1,8 @@
 """Opt-in call immediately after native ETP-R1 navigation, no trainer patch."""
 import torch
 
-from ..geometry import FEATURE_SIZE, describe_single_corridor
-from ..ige import MAX_POINTS, POINT_DIM, POSE
+from ..components.geometry import FEATURE_SIZE, describe_single_corridor
+from ..components.ige import MAX_POINTS, POINT_DIM, POSE
 from .model import ego_offsets, predict_graph
 
 

@@ -1,0 +1,16 @@
+question: Can each released policy reproduce its R2R-CE validation result?
+protocol: r2r_single
+backend: official
+variants:
+  etpnav:
+    backbone: etpnav
+    dataset: R2R-CE-v1.2-BERTidx
+    policy: data/logs/checkpoints/release_r2r/ckpt.iter12000.pth
+  etp_r1_sft:
+    backbone: etp_r1
+    dataset: R2R-CE-v1.3-XLMR
+    policy: data/logs/checkpoints/release_r2r_dagger/store/ckpt.iter25000.pth
+  etp_r1_rft:
+    backbone: etp_r1
+    dataset: R2R-CE-v1.3-XLMR
+    policy: data/logs/checkpoints/release_r2r_grpo/store/ckpt.iter270.pth

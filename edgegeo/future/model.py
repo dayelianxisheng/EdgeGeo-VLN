@@ -6,9 +6,9 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from ..ige import POSE
-from ..lg1 import direct_group
-from ..local_map import hybrid_scores
+from ..components.ige import POSE
+from ..components.lg1 import direct_group
+from ..methods.move import hybrid_scores
 
 
 class CandidateKey(NamedTuple):

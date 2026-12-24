@@ -1,0 +1,9 @@
+question: Does each prediction head receive gradients on a masked synthetic example without changing the initial action?
+protocol: synthetic
+backend: custom
+variants:
+  P1: {target: future_dune}
+  P2: {target: occupancy}
+  P3: {target: path}
+  P4: {target: semantics}
+  P5: {target: outcome}

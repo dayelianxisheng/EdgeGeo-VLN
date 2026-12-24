@@ -1,0 +1,3 @@
+repository: https://github.com/MarSaKi/ETPNav.git
+revision: 160e65fe5d23ad83d024d57d710e47be6892fc68
+joint_pretrain: pretrained/ETP/mlm.sap_r2r/ckpts/model_step_82500.pt

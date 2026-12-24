@@ -1,0 +1,7 @@
+question: Does instruction progress help relative to a full-text query with the same edge segments?
+protocol: r2r_single
+backend: adapter
+control: full
+variants:
+  full: {layout: segments, query: full}
+  clause: {layout: segments, query: progress}

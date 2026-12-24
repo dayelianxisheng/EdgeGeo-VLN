@@ -5,7 +5,7 @@ from typing import Dict, NamedTuple
 
 import torch
 
-from ..geometry import describe_single_corridor
+from ..components.geometry import describe_single_corridor
 from .model import CandidateKey, Spec
 
 

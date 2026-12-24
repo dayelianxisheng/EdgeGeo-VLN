@@ -12,7 +12,7 @@ import torch
 
 from .io import sha256, write_json
 from .settings import resolve
-from .local_global import ARMS as LG_ARMS
+from .methods import ABLATIONS
 
 
 def initialize_upstream(root):
@@ -131,15 +131,17 @@ def entrypoint(phase):
     parser.add_argument("--geometry-query", choices=("full", "progress"),
                         help="Query candidate geometry with the full instruction or estimated clause progress")
     parser.add_argument("--corridor-layout", choices=("segments", "single"), default="segments")
-    parser.add_argument("--geometry-ablation", choices=("none", "analytic", "linear", "move-local", "move-local-map") + LG_ARMS, default="none")
+    parser.add_argument("--geometry-ablation", choices=ABLATIONS, default="none")
     parser.add_argument("--manifest", type=lambda path: Path(path).resolve())
     parser.add_argument("--dry-run", action="store_true", help="Print the resolved settings without Habitat or assets")
     parser.add_argument("--check-config", action="store_true", help="Load and print the native ETP-R1 config on CPU")
+    parser.add_argument("--envs", type=int)
+    parser.add_argument("--seed", type=int)
+    parser.add_argument("--policy-sha256", help="Pin the frozen upstream weights for a study")
     if phase == "train":
         parser.add_argument("--dune-checkpoint", type=lambda path: Path(path).resolve())
         parser.add_argument("--resume", type=lambda path: Path(path).resolve())
         parser.add_argument("--prior-rollouts", type=int)
-        parser.add_argument("--envs", type=int)
         parser.add_argument("--iterations", type=int)
         parser.add_argument("--warmup", type=int)
     else:
@@ -153,6 +155,10 @@ def entrypoint(phase):
     settings = resolve(args.config, args.etp_root, args.sampling,
                        getattr(args, "envs", None), getattr(args, "iterations", None),
                        getattr(args, "warmup", None), geometry_query=args.geometry_query)
+    if args.policy_sha256:
+        settings["policy_sha256"] = args.policy_sha256
+    if args.seed is not None:
+        settings["seed"] = args.seed
     if (phase == "train") != ("train" in settings):
         parser.error("use the matching train or eval configuration")
     args.sampling = settings["geometry"]["sampling"]
@@ -190,6 +196,8 @@ def entrypoint(phase):
     if not torch.cuda.is_available():
         raise RuntimeError("Habitat navigation runs require a CUDA-enabled ETP-R1 environment")
     check_assets(settings, config, phase)
+    if args.policy_sha256 and sha256(settings["policy_checkpoint"]) != args.policy_sha256:
+        raise ValueError("Policy SHA256 differs from the pinned study weights")
     if phase == "train":
         if args.resume is not None and args.dune_checkpoint is not None:
             parser.error("choose --resume or --dune-checkpoint")
@@ -207,7 +215,7 @@ def entrypoint(phase):
 
     from habitat.core.logging import logger
     from habitat_baselines.common.baseline_registry import baseline_registry
-    from .runner import evaluate, train
+    from .engine.etp_r1 import evaluate, train
 
     args.output.mkdir(parents=True, exist_ok=False)
     logger.add_filehandler(str(args.output / "trainer.log"))

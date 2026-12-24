@@ -1,6 +1,10 @@
 """Evaluate a released ETP-R1 policy or an EdgeGeo adapter."""
 
 import os
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from edgegeo.cli import entrypoint, initialize_upstream
 

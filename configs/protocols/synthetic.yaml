@@ -1,0 +1,8 @@
+task: synthetic
+audit:
+  device: cpu
+  seed: 23
+  decisions: 1
+  updates: 0
+  training_samples: 0
+  episodes: 0
