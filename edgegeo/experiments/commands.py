@@ -45,9 +45,9 @@ def make_plan(spec, upstream, output, checkpoint=None, dune=None, manifest=None)
         _reject_keys(options, ["sampling", "layout", "query", "ablation"])
         model = "etp_r1"
         config = ROOT / "configs" / task / (phase + ".yaml")
-        task_cfg = mapping(config.parent / mapping(config)["task_config"])
-        policy = task_cfg["policy_checkpoint"]
         config_data = mapping(config)
+        task_cfg = mapping(config.parent / config_data["task_config"])
+        policy = task_cfg["policy_checkpoint"]
         plan["inputs_config"] = [str(config), str(config.parent / config_data["task_config"])]
         if phase == "train":
             plan["settings"] = {**config_data["train"], **params, "gradient_accumulation": 1}

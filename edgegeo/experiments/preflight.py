@@ -13,8 +13,16 @@ def check(plan):
     root = Path(plan["upstream"])
     if plan["backend"] == "custom":
         return {"entry": check_files(plan), "native_config": "custom"}
-    hashes = check_files(plan)
     cmd = plan["argv"]
+    # Planning placeholders are missing inputs, never filenames. Execute requires them.
+    verified_cmd = list(cmd)
+    missing = []
+    for flag in ("--dune-checkpoint", "--checkpoint"):
+        if flag in cmd and cmd[cmd.index(flag) + 1].startswith("<"):
+            missing.append(flag)
+            index = verified_cmd.index(flag)
+            del verified_cmd[index:index + 2]
+    hashes = check_files(dict(plan, argv=verified_cmd))
     if plan["backend"] == "official":
         os.chdir(root)
         sys.path.insert(0, str(root))
@@ -33,7 +41,7 @@ def check(plan):
     else:
         env = os.environ.copy()
         env["PYTHONPATH"] = os.pathsep.join([str(ROOT), str(root), env.get("PYTHONPATH", "")])
-        subprocess.run(cmd + ["--check-config"], cwd=ROOT, env=env, check=True,
+        subprocess.run(verified_cmd + ["--check-config"], cwd=ROOT, env=env, check=True,
                        stdout=subprocess.DEVNULL)
-    return {"files_verified": len(hashes), "native_config": "ok",
+    return {"required_before_run": missing, "files_verified": len(hashes), "native_config": "ok",
             "policy_sha256": hashes[plan["policy"]], "new_episodes": 0, "updates": 0}

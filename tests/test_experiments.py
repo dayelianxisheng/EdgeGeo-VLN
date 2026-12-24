@@ -4,6 +4,7 @@ from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from edgegeo.engine.etp_r1 import validate_checkpoint
 from edgegeo.experiments.catalog import available_phases, catalog, identifier, resolve
@@ -68,6 +69,20 @@ class StudyTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "policy SHA256"):
             old(ckpt, cfg, "corridor")
         old(dict(arm="corridor"), dict(task="r2r", geometry={}), "corridor")
+
+    def test_check_separates_planning_placeholders_from_real_weights(self):
+        from edgegeo.experiments.preflight import check
+        for variant, phase, flag in (("progress/clause", "eval", "--checkpoint"),
+                                     ("local_global/both", "train", "--dune-checkpoint")):
+            plan = self.plan(variant, phase)
+            with patch("edgegeo.experiments.preflight.check_files",
+                       return_value={plan["policy"]: "digest"}) as verify, \
+                    patch("edgegeo.experiments.preflight.subprocess.run") as run:
+                self.assertEqual(check(plan)["required_before_run"], [flag])
+                self.assertNotIn(flag, verify.call_args.args[0]["argv"])
+                self.assertNotIn(flag, run.call_args.args[0])
+            with self.assertRaisesRegex(ValueError, "required"):
+                execute(plan)
 
     def test_custom_run_owns_its_output(self):
         with TemporaryDirectory() as tmp:
