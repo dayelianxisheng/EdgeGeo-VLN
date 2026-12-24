@@ -27,6 +27,7 @@ python scripts/experiment.py plan local_global/both --phase eval
 
 ## 如何使用
 
+- [ETP-R1 基准指标](docs/etp-r1-baselines.md) 记录官方 SFT、RFT 的单卡与双卡复现、逐条配对和权重校验。
 - [实验工作流](docs/workspace.md) 包括新建研究方向、配置检查、独立微调、评估及配对复核。
 - [依赖与数据](docs/setup.md) 说明外部模型目录、Habitat 和授权场景文件的准备方式。
 - [原有训练和评估接口](docs/experiments.md) 保留 R2R-CE、RxR-CE、短训和断点恢复命令。
