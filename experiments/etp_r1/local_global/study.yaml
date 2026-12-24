@@ -1,0 +1,11 @@
+title: Local geometry and global task matching
+question: Which MOVE score changes come from local geometry or graph and text context?
+protocol: r2r_single
+backend: adapter
+control: stock
+variants:
+  stock: {label: Original policy, sampling: baseline}
+  local: {label: Local geometry score, layout: single, ablation: move-lg-local}
+  global: {label: Graph and instruction score, layout: single, ablation: move-lg-global}
+  both: {label: Both scores on direct candidates, layout: single, ablation: move-lg-both}
+  both_all: {label: Global score on all legal MOVE candidates, layout: single, ablation: move-lg-both-all}

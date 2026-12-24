@@ -10,6 +10,7 @@
 
 ```bash
 python scripts/experiment.py list
+python scripts/experiment.py list --group etp_r1
 python scripts/experiment.py plan baseline
 python scripts/experiment.py plan official/etp_r1_sft
 python scripts/experiment.py plan official/etp_r1_rft
@@ -17,15 +18,14 @@ python scripts/experiment.py plan geometry/G2 --phase train
 python scripts/experiment.py plan local_global/both --phase eval
 ```
 
-| 目录 | 研究问题 | 可用阶段 |
+| 目录 | 内容 | 当前可运行范围 |
 |---|---|---|
-| [official](experiments/official/study.yaml) | ETPNav、ETP-R1 SFT 和 ETP-R1 RFT 原版各自表现如何？ | 单卡评估 |
-| [geometry](experiments/geometry/study.yaml) | 单走廊中，学习距离和注意力融合各自有多少贡献？ | stock 对照、G1–G3 微调与评估 |
-| [progress](experiments/progress/study.yaml) | 指令进度查询与全文查询有何差别？ | 两组独立微调与评估 |
-| [local_global](experiments/local_global/study.yaml) | 局部、全局、两路联合和全图打分分别改变哪些动作？ | stock 对照、四组微调与评估 |
-| [lg1](experiments/lg1/study.yaml) | 相对距离、置信度与障碍位置能否改善直连边排序？ | A、B、C、D、D2 |
-| [ige](experiments/ige/study.yaml) | 哪种查询能从点云中提取对当前指令有用的证据？ | fixed、text、pose、shape、visual |
-| [future](experiments/future/study.yaml) | P1–P5 的候选预测头能否在掩码下接收梯度？ | CPU 合成审计，尚无闭环训练入口 |
+| [baselines](experiments/baselines/official/study.yaml) | ETPNav 主基线、ETP-R1 SFT/RFT 原版对照 | 官方单卡评估 |
+| [etpnav](experiments/etpnav/README.md) | 新一轮 ETPNav 方法方案 | 已有原版基线，方法入口待接入 |
+| [etp_r1](experiments/README.md#etp-r1-历史方案) | 几何消融、几何特征、指令进度、点云查询、局部与全局打分 | ETP-R1 微调与评估 |
+| [prototypes](experiments/prototypes/future/study.yaml) | P1–P5 候选未来预测 | CPU 合成审计 |
+
+每个方案有独立的配置目录，方案内的变体用 `方案/变体` 选择，例如 `geometry/G2`。完整的 [方案索引](experiments/README.md) 列出各方案的对照与变量。
 
 ## 如何使用
 
@@ -38,7 +38,7 @@ python scripts/experiment.py plan local_global/both --phase eval
 ## 仓库结构
 
 ```text
-experiments/           每个研究方向的 study.yaml 和可选独立入口
+experiments/           按原版基线、ETPNav、ETP-R1 和独立原型分组
 configs/
   backbone/            上游模型版本
   releases/            模型源码、权重和数据校验清单

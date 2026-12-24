@@ -1,0 +1,11 @@
+title: Instruction-conditioned point pooling
+question: Which cues help the policy select relevant points in a corridor?
+protocol: r2r_single
+backend: adapter
+control: fixed
+variants:
+  fixed: {label: Fixed query, layout: single, ablation: move-ige-fixed}
+  text: {label: Full-instruction query, layout: single, ablation: move-ige-text}
+  pose: {label: Text query with point positions and edge direction, layout: single, ablation: move-ige-pose}
+  shape: {label: Text query with position and corridor shape, layout: single, ablation: move-ige-shape}
+  visual: {label: Text and candidate image query with point positions, layout: single, ablation: move-ige-visual}

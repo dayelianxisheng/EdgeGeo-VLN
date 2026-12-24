@@ -1,0 +1,11 @@
+title: Direct-edge geometry features
+question: Do relative geometry, confidence and distance along the edge change the ordering of direct moves?
+protocol: r2r_single
+backend: adapter
+control: A
+variants:
+  A: {label: Absolute corridor features, layout: single, ablation: move-lg1-a}
+  B: {label: Relative features across candidates, layout: single, ablation: move-lg1-b}
+  C: {label: Weight features by coverage and point density, layout: single, ablation: move-lg1-c}
+  D: {label: Obstacle positions and visible prefix, layout: single, ablation: move-lg1-d}
+  D2: {label: Visible prefix adjusted for the camera field of view, layout: single, ablation: move-lg1-d2}

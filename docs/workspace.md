@@ -31,7 +31,7 @@ python scripts/experiment.py run official/etp_r1_rft --id rft01
 
 ## 2. 独立训练与评估
 
-[r2r_single](../configs/protocols/r2r_single.yaml) 把新一轮筛选预算固定为 200 次更新、8 个并行环境、每次更新 8 个 rollout、不做梯度累积、预热 20 次。计划 1600 次 rollout，实际唯一样本数从训练状态读取。全量评估用 seed 100、8 环境、1839 条指令、613 条参考路线。两版数据的初始朝向存在差异。历史实验可能用了不同环境数或种子，需按当时记录解释。
+[r2r_single](../configs/protocols/r2r_single.yaml) 为当前 ETP-R1 适配器定义 200 次更新、8 个并行环境、每次更新 8 个 rollout、不做梯度累积、预热 20 次。计划 1600 次 rollout，实际唯一样本数从训练状态读取。全量评估用 seed 100、8 环境、1839 条指令、613 条参考路线。两版数据的初始朝向存在差异。历史实验可能用了不同环境数或种子，需按当时记录解释。
 
 下面的 G2 使用解析距离，无需 DUNE3D 初始化。其余使用 DUNE3D 的训练变体需额外传入 `--dune-checkpoint /path/to/best_dune3d.pt`。G1、G2、G3 及其他新方法各自微调。每条命令只执行选中的组和阶段。
 
@@ -48,21 +48,24 @@ python scripts/experiment.py run geometry/stock --phase eval --id trial01
 
 ## 3. 增加新方向
 
-同一方法调配置，在原 study.yaml 的 variants 下加一组，保持可解释的对照。复用现成组件时，特征和编码器放在 edgegeo/components，方法接入放在 edgegeo/methods。每个研究方向只在自己的目录声明问题、协议、对照和变量。
+先在 [方案索引](../experiments/README.md) 确定底座和研究问题。不同研究问题各建一个目录，同一方法的单因素消融放在同一个 `study.yaml` 的 `variants` 下。每个方案记录自己的问题、协议、对照和干预位置。公共点云处理、编码器和融合组件放在 `edgegeo/components/`。
 
-若研究全新架构，可参考 [future](../experiments/future/run.py)。在 experiments 下新建独立目录，写 study.yaml 和 run.py，不要求有几何、历史、全局分支或 ETP-R1。下面以独立审计为例。
+若研究全新架构，可参考 [future 入口](../experiments/prototypes/future/run.py)。ETPNav 方法放在 `experiments/etpnav/<方案>/`，独立原型放在 `experiments/prototypes/<方案>/`。目录末级名称是全仓唯一的方案 ID，分组路径不会改变已有 CLI 名称或输出目录。下面以独立审计为例。
 
 ```yaml
+title: Temporal relation audit
 question: Does temporal context change the decision?
 protocol: synthetic
 backend: custom
 control: current
 variants:
-  current: {frames: 1}
+  current: {label: Current frame only, frames: 1}
   history: {frames: 3}
 ```
 
 自定义 run.py 接受 `--plan <绝对路径>`。从该 JSON 读取 variant、settings、phase、output 与 upstream。入口自行核对特有输入、权重、数据范围并保存报告。新协议放入 configs/protocols，声明实际支持的 train、eval 或 audit 阶段。只开放已实现的阶段。custom 默认只校验入口文件，退出 0 表示程序执行完成，指标有效性由该方向的验证逻辑负责。
+
+`list` 按分组和方案显示阶段、变体名称及对照。用 `list --group etp_r1` 单独查看 ETP-R1，用 `list --flat` 查看原来的逐行格式。运行结果记录方案目录和变体名称，旧命令仍可用。
 
 ## 4. 结果归档与比较
 

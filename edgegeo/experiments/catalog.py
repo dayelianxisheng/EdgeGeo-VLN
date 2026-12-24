@@ -6,6 +6,13 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
+EXPERIMENT_GROUPS = {
+    "baselines": "Released model baselines",
+    "etpnav": "ETPNav method experiments",
+    "etp_r1": "ETP-R1 method experiments",
+    "prototypes": "Standalone prototypes",
+    "ungrouped": "Ungrouped studies",
+}
 
 
 def mapping(path):
@@ -23,9 +30,18 @@ def identifier(name):
 
 
 def catalog(root=ROOT):
-    for path in sorted((root / "experiments").glob("*/study.yaml")):
-        study = mapping(path)
+    directory = root / "experiments"
+    paths = sorted([*directory.glob("*/study.yaml"), *directory.glob("*/*/study.yaml")])
+    seen = set()
+    for path in paths:
+        group = path.parent.parent.name if path.parent.parent != directory else "ungrouped"
+        if group not in EXPERIMENT_GROUPS:
+            raise ValueError(f"Unknown experiment group in {path}: {group}")
+        study = dict(mapping(path), group=group, directory=str(path.parent.resolve()))
         family = identifier(path.parent.name)
+        if family in seen:
+            raise ValueError(f"Duplicate study ID: {family}")
+        seen.add(family)
         variants = study["variants"]
         if not variants or not isinstance(variants, dict):
             raise ValueError(f"Missing variants in {path}")
@@ -61,9 +77,12 @@ def resolve(name, phase, root=ROOT):
     if phase == "train" and not (params["iterations"] > 0 and
                                   0 <= params["warmup"] <= params["iterations"]):
         raise ValueError("Invalid training budget")
+    options = dict(variant)
+    label = options.pop("label", key)
     return {
         "name": key, "phase": phase, "question": study["question"],
+        "group": study["group"], "study_directory": study["directory"], "label": label,
         "control": study.get("control"), "backend": study["backend"],
         "protocol": study["protocol"], "task": identifier(protocol["task"]),
-        "settings": params, "variant": variant,
+        "settings": params, "variant": options,
     }

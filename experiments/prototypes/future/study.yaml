@@ -1,0 +1,10 @@
+title: Candidate-future prediction (synthetic audit)
+question: Does each prediction head receive gradients on a masked synthetic example without changing the initial action?
+protocol: synthetic
+backend: custom
+variants:
+  P1: {label: Geometry after reaching the candidate, target: future_dune}
+  P2: {label: Future local occupancy and connectivity, target: occupancy}
+  P3: {label: Expert path after the candidate, target: path}
+  P4: {label: Future landmarks and room type, target: semantics}
+  P5: {label: Success and remaining or recovery distance, target: outcome}

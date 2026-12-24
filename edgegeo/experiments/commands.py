@@ -1,6 +1,7 @@
 """Translate one experiment definition into an argv list, without running a shell."""
 
 import sys
+from pathlib import Path
 
 from .catalog import ROOT, identifier, mapping
 
@@ -42,6 +43,8 @@ def make_plan(spec, upstream, output, checkpoint=None, dune=None, manifest=None)
         if model == "etp_r1":
             argv += ["MODEL.pretrained_path", mapping(ROOT / "configs/backbone/etp_r1.yaml")["joint_pretrain"]]
     elif backend == "adapter":
+        if spec["group"] == "etpnav":
+            raise ValueError("The shared adapter backend supports ETP-R1. Use an ETPNav-specific entry point.")
         _reject_keys(options, ["sampling", "layout", "query", "ablation"])
         model = "etp_r1"
         config = ROOT / "configs" / task / (phase + ".yaml")
@@ -94,7 +97,7 @@ def make_plan(spec, upstream, output, checkpoint=None, dune=None, manifest=None)
         # Each exploratory study owns its Python entry point and its own options.
         if checkpoint or dune or manifest:
             raise ValueError("Declare custom inputs in the study's variant mapping")
-        script = ROOT / "experiments" / spec["name"].split("/")[0] / "run.py"
+        script = Path(spec["study_directory"]) / "run.py"
         if not script.is_file():
             raise ValueError(f"Missing custom experiment entry point {script}")
         argv += [str(script), "--plan", str(output / "plan.json")]

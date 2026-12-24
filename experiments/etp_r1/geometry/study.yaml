@@ -1,0 +1,10 @@
+title: Geometry representation and fusion
+question: Do learned distances and attention each help on a single corridor?
+protocol: r2r_single
+backend: adapter
+control: stock
+variants:
+  stock: {label: Original policy, sampling: baseline}
+  G1: {label: DUNE3D with attention residual, layout: single}
+  G2: {label: Analytic geometry with attention residual, layout: single, ablation: analytic}
+  G3: {label: DUNE3D with linear residual, layout: single, ablation: linear}

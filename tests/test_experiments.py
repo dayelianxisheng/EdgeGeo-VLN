@@ -1,13 +1,14 @@
 """CPU checks for discovery, isolated outputs, model identity and paired comparisons."""
 
 from pathlib import Path
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
 from edgegeo.engine.etp_r1 import validate_checkpoint
-from edgegeo.experiments.catalog import available_phases, catalog, identifier, resolve
+from edgegeo.experiments.catalog import ROOT, available_phases, catalog, identifier, resolve
 from edgegeo.experiments.commands import make_plan
 from edgegeo.experiments.execute import check_files, execute
 from edgegeo.experiments.results import compare, read_json, summarize
@@ -50,6 +51,21 @@ class StudyTest(unittest.TestCase):
         self.assertEqual(plan["variant"]["dataset"], "R2R-CE-v1.2-BERTidx")
         with self.assertRaises(ValueError):
             self.plan("baseline", "train")
+
+    def test_study_groups_and_variant_labels_are_visible(self):
+        output = subprocess.check_output(
+            [sys.executable, str(ROOT / "scripts/experiment.py"), "list", "--group", "etp_r1"],
+            text=True,
+        )
+        self.assertIn("Geometry representation and fusion", output)
+        self.assertIn("geometry/G2", output)
+        self.assertIn("Analytic geometry with attention residual", output)
+        self.assertNotIn("official/etpnav", output)
+        self.assertNotIn("future/P1", output)
+        self.assertNotIn("label", self.plan("geometry/G2", "train")["variant"])
+        prototype = self.plan("future/P3", "audit")
+        self.assertEqual(prototype["group"], "prototypes")
+        self.assertTrue(Path(prototype["argv"][2]).is_file())
 
     def test_invalid_combinations(self):
         for name, phase in [("geometry/stock", "train"), ("official/etpnav", "train"),
