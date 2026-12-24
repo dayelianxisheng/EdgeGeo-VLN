@@ -35,3 +35,47 @@ python scripts/experiment.py run failure_recovery/failure_recovery --smoke --id 
 烟测为 1 次更新和每组 8 条验证指令。正式实验去掉三处 run 的 --smoke，换新 ID 和对应的 recovery.step500.pt。正式训练使用 R2R-CE v1.2 BERTidx train、seed 61、8 个环境、500 次更新、无梯度累积、AdamW、学习率 0.0003、20 步预热。每 50 次更新保存推理权重，不支持断点续训。正式验证使用固定 val_unseen 1,839 条、seed 100、8 环境、最多 15 次高层决策。烟测权重禁止用于正式验证。
 
 训练看 updates.jsonl 的实际标签分布、梯度和 episode ID。评估看 decisions.jsonl 的逐步 KEEP 与候选概率、原选择和最终选择。两组的 result/stats_ep_ckpt_* 用于逐条比较。原版直接调用官方训练器的 eval，恢复组通过内存中的单个动作替换点接入，原项目文件保持不变。
+
+## 六个独立的 ETPNav 适配版本
+
+六版分别训练、各自保存和加载，均冻结 ETPNav 与 waypoint。保留上面的原 HFR 和官方 baseline。新版本只在至少执行一次移动后介入，最多一次，不能覆盖 STOP 或最后强制停止。控制器走完所选 ghost 对应的真实路径，下一次高层决策交还 ETPNav。这里借鉴论文机制，不声称复现原论文模型或结果。
+
+| 版本 | 如何恢复 | 来源及改动边界 |
+|---|---|---|
+| belief | 对每个历史分叉和备选出口，跟踪其相对原首选的分差变化，用 0.7 旧值加 0.3 新值更新，再输入分差趋势和本步变化 | [BeliefNav](https://arxiv.org/abs/2611.38857) 的历史重评。这里没有语言阶段滤波或主动观测 |
+| anchor | 用真实落脚点与上一目标的三维欧氏误差确认到达，保留最近一个仍有可执行备选、到达误差不超过 0.75 m 的历史分叉。起点视为已到达 | [LeaP-VLN](https://arxiv.org/abs/2611.20676) 的已确认锚点。只确认物理到达，未验证语义子任务完成 |
+| repair | 在 KEEP、就地改选、回退换边之间分配概率，再在组内选边。两种恢复共享一个输出动作接口 | [FLARE](https://openaccess.thecvf.com/content/CVPR2026/papers/Zhao_FLARE_A_Failure-Aware_Framework_for_Autonomous_Correction_and_Recovery_in_CVPR_2026_paper.pdf) 的轻重分级。使用导航动作，无机械臂重置技能 |
+| localize | 按控制器实际经过的历史分叉分组，以从该处分出后的首次落脚误差、分差变化、图距离等信息给分叉和其出口分别打分 | [FaultEval](https://proceedings.mlr.press/v306/yan26r.html) 的时空定位。学习介入点，不输出根因类别 |
+| counterplay | 训练时在原策略整条轨迹上选分差最小的历史备选，重新跑同一指令，只强制改选一次，以真实终局比较训练 | [CounterPlay](https://arxiv.org/abs/2609.21617) 的配对重试。每条试一项，未复刻多风格驾驶或多随机种子复验 |
+| handoff | 同样做终局配对，额外允许当前节点直连的其他出口。用原策略接手后的终局学习一次干预是否有益 | [RecoveryChaining](https://www.merl.com/publications/TR2025-152) 的交还机制。采用一步交还，无自由长度的分层强化学习 |
+
+### 监督和预算
+
+前四版每批 8 环境，沿用混合专家采样。每个有标签的状态对 KEEP 加合法备选做交叉熵。repair 和 localize 用组内 log-softmax 加组分数，再与 KEEP 一起归一化，避免某组仅因出口多就更可能被选。最后按单个出口的联合概率做决策，阈值 0.5。分叉和当前节点是否直连按原控制器选中的 front 判定。
+
+后两版只在 train 中调用重放环境。8 个环境先各执行一条原版贪心轨迹，再从对应起点重新执行。比较干预前各步节点、位置、朝向、原动作、合法备选的 ID、锚点与位置，坐标保留四位小数。有分歧或没有备选则排除该对。配对记录见 train/pairs.jsonl，其中 proposal.step 从 0 开始，评估 decisions.jsonl 的 step 从 1 开始。评分网络只接收在线观测，训练标签在两条轨迹都结束后产生。
+
+- 原来失败、重试成功，或两次都成功且重试 SPL 高出 1e-5 以上，标记重试。其他情况标记 KEEP。两次都失败时没有哪个动作更好的证据，保守地标记 KEEP。
+- 仅对实际试过的一条边与 KEEP 做二分类，未试过的边不做负样本。推理时选相对 KEEP 得分最高且严格为正、sigmoid 至少 0.5 的边。这些两两比较分数不组成一个概率分布。
+- 每批 8 对对应 16 次闭环，500 次更新最少 8,000 次训练闭环。空批不更新，记录在 pairs.jsonl，累计超限退出。前四版 500 次更新共 4,000 次训练闭环。两类预算不能按相同仿真量比较。只支持从头训练，验证无重放、无专家、无梯度更新。
+
+### 运行和审计
+
+从仓库根目录执行。将 v 换成表中任一标识。两个 run 使用独立的 train 和 eval 目录。
+
+```bash
+v=repair
+id=check01
+python scripts/experiment.py run "failure_recovery/$v" --phase train --id "$id" --smoke
+python scripts/experiment.py run "failure_recovery/$v" --id "$id" --smoke \
+  --checkpoint "outputs/failure_recovery/$v/$id/train/recovery.step1.pt"
+```
+
+正式实验去掉 --smoke，使用新 ID 和本版本的 recovery.step500.pt。原版对照为同协议、同权重下的完整评估。BASELINE 指向该对照的原始统计目录。正式比较前须确认对照的版本、seed 和配置相同。脚本核验两组 1839 条 ID 和聚合值，按 613 条路线配对 bootstrap 一万次，单列有无干预的救回、带错、额外路程和 SPL 贡献。总路程差包含干预改变后续路线的影响。
+
+```bash
+python scripts/recovery_report.py --baseline "$BASELINE" \
+  --eval "outputs/failure_recovery/$v/$id/eval" \
+  --routes "$EDGEGEO_ETPNAV_ROOT/data/datasets/R2R_VLNCE_v1-2_preprocessed_BERTidx/val_unseen/val_unseen_bertidx.json.gz" \
+  --out "outputs/failure_recovery/$v/$id/paired.json"
+```
