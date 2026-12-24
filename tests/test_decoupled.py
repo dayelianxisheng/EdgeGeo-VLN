@@ -22,8 +22,8 @@ class SplitTest(unittest.TestCase):
         self.net = make_head(resolve("failure_recovery/"+name, "train")["variant"])
         self.state = RouteState()
         self.net.remember(self.state, self.g, "A", [None,"A","in","other","more"],
-                          torch.tensor([0.,-torch.inf,4.,2.,1.]), self.x, 0, 2)
-        self.raw = torch.tensor([0.,-torch.inf,-torch.inf,3.,2.,1.,0.])
+                          torch.tensor([0.,float("-inf"),4.,2.,1.]), self.x, 0, 2)
+        self.raw = torch.tensor([0.,float("-inf"),float("-inf"),3.,2.,1.,0.])
 
     def score(self, step=1):
         return self.net.score(self.state,self.g,"B",self.ids,self.raw,self.x,step)
@@ -38,7 +38,7 @@ class SplitTest(unittest.TestCase):
             d = self.score()
             self.assertEqual(d.indices, [4,6] if name=="hfr_split" else [4,5,6])
             self.assertIn(d.choose(.5), d.indices)
-            self.raw[6] = -torch.inf
+            self.raw[6] = float("-inf")
             self.assertEqual(self.score().risk.item(), d.risk.item())
             self.raw[0] = 5.
             self.assertIsNone(self.score())
