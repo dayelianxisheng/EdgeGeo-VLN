@@ -32,11 +32,13 @@ class TestDeviation(unittest.TestCase):
     def test_route_partition(self):
         rows = [dict(episode_id=f"{s}_{k}_{i}", scene_id=s, trajectory_id=k)
                 for s in ("a","b") for k in range(20) for i in range(3)]
+        rows.append(dict(episode_id="c_0_0", scene_id="c", trajectory_id=0))
         parts = partition(rows)
+        self.assertIn("c_0_0", parts["fit"])
         self.assertEqual(parts, partition(rows[::-1]))
         a,b = [{k[:-2] for k in ids} for ids in parts.values()]
         self.assertFalse(a & b)
-        self.assertEqual(len(a|b), 40)
+        self.assertEqual(len(a|b), 41)
 
     def test_conformal(self):
         self.assertEqual(smooth([1,2,3,7]), [1,1.5,2,4])

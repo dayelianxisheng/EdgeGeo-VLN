@@ -16,9 +16,8 @@ def partition(episodes):
     fit, calibration = [], []
     for scene, paths in sorted(scenes.items()):
         keys = sorted(paths, key=lambda k: sha256(("moon-v1/"+scene+"/"+k).encode()).digest())
-        n = max(1, round(.075*len(keys)))
-        if n >= len(keys):
-            raise ValueError("Need separate calibration and fit routes per scene")
+        # A single-route scene cannot contribute to both sets. Keep it in fit.
+        n = min(len(keys)-1, max(1, round(.075*len(keys))))
         for i, key in enumerate(keys):
             (calibration if i < n else fit).extend(sorted(paths[key]))
     if len(set(fit+calibration)) != len(episodes):
