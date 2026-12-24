@@ -150,6 +150,9 @@ class RecoveryOptions(FailureRecovery):
 
 
 def make_head(options):
+    from .decoupled_recovery import DECOUPLED, SplitRecovery
+    if options.get("method") in DECOUPLED:
+        return SplitRecovery(options["method"], hidden=options["hidden"])
     if "method" not in options:
         return FailureRecovery(hidden=options["hidden"])
     return RecoveryOptions(options["method"], hidden=options["hidden"],

@@ -62,3 +62,17 @@ variants:
     threshold: 0.5
     lr: 0.0003
     hidden: 32
+  hfr_split:
+    label: Greedy failure detector and conditional historical exit ranking
+    backbone: etpnav
+    method: hfr_split
+    threshold: 0.5
+    lr: 0.0003
+    hidden: 32
+  repair_split:
+    label: Greedy failure detector and conditional repair type and exit ranking
+    backbone: etpnav
+    method: repair_split
+    threshold: 0.5
+    lr: 0.0003
+    hidden: 32

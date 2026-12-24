@@ -27,16 +27,31 @@ def check_traces(trace, ids, threshold):
         choices = row["alternatives"]
         if not choices or len(set(choices)) != len(choices) or row["native"] in choices:
             raise ValueError("Invalid recovery alternatives")
-        if "probabilities_keep_first" in row:
-            probs = row["probabilities_keep_first"]
-            if not math.isclose(sum(probs), 1., abs_tol=1e-5):
-                raise ValueError("Invalid listwise probability sum")
+        if "failure_probability" in row:
+            risk = row["failure_probability"]
+            weights = row["conditional_probabilities"]
+            kinds = [o["kind"] for o in row["diagnostics"]["options"]]
+            if (len(weights) != len(choices) or len(kinds) != len(weights)
+                    or not 0 <= risk <= 1 or not all(0 <= p <= 1 for p in weights)
+                    or not math.isclose(sum(weights), 1., abs_tol=1e-5)):
+                raise ValueError("Invalid detector or conditional ranking")
+            totals = {k: sum(p for p, t in zip(weights, kinds) if t == k) for k in dict.fromkeys(kinds)}
+            if not set(kinds) <= {"local", "return"} or totals != row["type_probabilities"]:
+                raise ValueError("Recovery types disagree with scores")
+            kind = max(totals, key=totals.get)
+            winner = 1 + max((i for i,t in enumerate(kinds) if t == kind), key=weights.__getitem__)
+            change = ep not in events and risk > threshold
         else:
-            probs = [.5] + row["pairwise_retry_probabilities"]
-        if len(probs) != len(choices)+1 or not all(0 <= p <= 1 for p in probs):
-            raise ValueError("Invalid choice scores")
-        winner = probs.index(max(probs))
-        change = ep not in events and winner > 0 and probs[winner] >= threshold
+            if "probabilities_keep_first" in row:
+                probs = row["probabilities_keep_first"]
+                if not math.isclose(sum(probs), 1., abs_tol=1e-5):
+                    raise ValueError("Invalid listwise probability sum")
+            else:
+                probs = [.5] + row["pairwise_retry_probabilities"]
+            if len(probs) != len(choices)+1 or not all(0 <= p <= 1 for p in probs):
+                raise ValueError("Invalid choice scores")
+            winner = probs.index(max(probs))
+            change = ep not in events and winner > 0 and probs[winner] >= threshold
         actual = choices[winner-1] if change else row["native"]
         if change != row["changed"] or actual != row["executed"]:
             raise ValueError(f"Intervention mismatch at {ep}/{step}")
@@ -86,6 +101,29 @@ def report(ref_dir, evaluation, route_file):
                  triggered=group(set(events)), untriggered=group(set(ids)-set(events)),
                  by_kind={kind:group({e for e,x in events.items() if x["kind"] == kind})
                           for kind in ("local","return")}, events=events)
+    if plan["variant"].get("method") in {"hfr_split", "repair_split"}:
+        # Evaluate the detector against the original policy only before any divergence.
+        negatives = sum(1 for value in ref.values() if value["success"])
+        hits = sum(1 for ep in events if not ref[ep]["success"])
+        stats["detection_vs_reference"] = dict(
+            triggered_on_failure=hits, triggered_on_success=len(events)-hits,
+            missed_failures=len(ids)-negatives-hits,
+            precision=hits/len(events) if events else None,
+            recall=hits/(len(ids)-negatives) if len(ids)>negatives else None,
+            false_positive_rate=(len(events)-hits)/negatives if negatives else None)
+        bins = {}
+        done = set()
+        for row in rows:
+            ep = row["episode"]
+            if ep in done:
+                continue
+            key = "one" if len(row["alternatives"]) == 1 else "multiple"
+            bucket = bins.setdefault(key, dict(decisions=0, interventions=0))
+            bucket["decisions"] += 1
+            if row["changed"]:
+                bucket["interventions"] += 1
+                done.add(ep)
+        stats["candidate_counts_before_intervention"] = bins
     return stats
 
 

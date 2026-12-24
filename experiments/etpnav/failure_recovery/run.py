@@ -2,6 +2,7 @@
 import argparse
 from collections import Counter, defaultdict
 import inspect
+import math
 import json
 import os
 from pathlib import Path
@@ -14,6 +15,7 @@ import torch
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
+from edgegeo.methods.decoupled_recovery import DECOUPLED, SplitDecision, split_loss
 from edgegeo.methods.failure_recovery import RecoveryState, recovery_loss
 from edgegeo.methods.recovery_options import PAIRED, RouteState, make_head
 from experiments.etpnav.failure_recovery.paired import collect_pairs, prepare_pairs
@@ -26,9 +28,18 @@ def write(path, data, append=False):
         print(json.dumps(data, allow_nan=False), file=stream)
 
 
-def wrap_rollout(native):
+def wrap_rollout(native, terminal_labels=False):
     """Only intercept the final action. Native STOP probabilities stay bit-identical."""
     source = textwrap.dedent(inspect.getsource(native))
+    if terminal_labels:
+        # Only train-split greedy runs use this hook. Terminal labels arrive after motion.
+        feedback = "feedback = 'sample'"
+        done = 'observations, _, dones, infos = [list(x) for x in zip(*outputs)]'
+        if source.count(feedback) != 1 or source.count(done) != 1:
+            raise RuntimeError("Unrecognized train rollout")
+        source = source.replace(feedback, "feedback = 'argmax'")
+        pad = source.split(done)[0].splitlines()[-1]
+        source = source.replace(done, done + "\n" + pad + "self.record_terminal(dones, infos)")
     site = "cpu_a_t = a_t.cpu().numpy()"
     if source.count(site) != 1 or native.__closure__:
         raise RuntimeError("Unrecognized ETPNav rollout revision")
@@ -74,6 +85,20 @@ class RecoveryMixin:
         self.examples = []
         return iteration
 
+    def record_terminal(self, dones, infos):
+        if not self.training_branch or self.config.TASK_CONFIG.DATASET.SPLIT != "train":
+            raise RuntimeError("No terminal supervision outside train")
+        if not any(dones):
+            return
+        episodes = self.envs.current_episodes()
+        for i, done in enumerate(dones):
+            if done:
+                ep = str(episodes[i].episode_id)
+                distance = float(infos[i]["position"]["distance"][-1])
+                if ep in self.failed or not math.isfinite(distance):
+                    raise RuntimeError("Invalid terminal outcome")
+                self.failed[ep] = int(distance > 3.)
+
     def recover(self, mode, step, current, inputs, outputs, actions, teachers, orientations=None):
         if step == self.max_len - 1:  # forced termination, regardless of MOVE logits
             return actions
@@ -105,7 +130,11 @@ class RecoveryMixin:
                 self.counts["eligible"] += 1
                 if training:
                     target = decision.target(int(teachers[i]))
-                    if target is not None:
+                    if isinstance(decision, SplitDecision):
+                        self.examples.append((episode, decision, target))
+                        if target:
+                            self.counts["expert_alternatives"] += 1
+                    elif target is not None:
                         self.examples.append((decision.logits, target))
                         self.counts["historical_targets" if target else "keep_targets"] += 1
                 else:
@@ -119,7 +148,8 @@ class RecoveryMixin:
                     write(self.output / "decisions.jsonl", dict(
                         episode=episode, step=step + 1, current=current[i], native=ids[actual],
                         alternatives=[ids[j] for j in decision.indices], fronts=decision.fronts,
-                        **({"pairwise_retry_probabilities": decision.logits[1:].sigmoid().tolist()}
+                        **(decision.trace() if isinstance(decision, SplitDecision) else
+                           {"pairwise_retry_probabilities": decision.logits[1:].sigmoid().tolist()}
                            if getattr(decision, "paired", False) else
                            {"probabilities_keep_first": decision.logits.softmax(0).tolist()}),
                         diagnostics=getattr(decision, "diagnostics", {}),
@@ -139,6 +169,7 @@ class RecoveryMixin:
         settings = self.plan["settings"]
         self.logs = defaultdict(list)
         updates = settings["iterations"]
+        split = self.options.get("method") in DECOUPLED
         paired = self.options.get("method") in PAIRED
         if paired:
             prepare_pairs(self)
@@ -150,7 +181,12 @@ class RecoveryMixin:
             self.loss = 0.
             self.rollout_ids.clear()
             optimizer.zero_grad(set_to_none=True)
-            if paired:
+            if split:
+                self.failed = {}
+                self.rollout("train", 1., 0.)
+                if len(self.failed) != settings["envs"] or set(self.rollout_ids) != self.failed.keys():
+                    raise RuntimeError("Terminal labels did not match the active batch")
+            elif paired:
                 collect_pairs(self, write)
             else:
                 self.rollout("train", 1., self.options["teacher_ratio"])
@@ -161,9 +197,19 @@ class RecoveryMixin:
                     raise RuntimeError("Too many unmatched batches, check pairs.jsonl")
                 continue
             step += 1
-            loss = recovery_loss(self.examples)
+            if split:
+                loss, details = split_loss(self.examples, self.failed)
+            else:
+                loss = recovery_loss(self.examples)
             loss.backward()
-            norm = torch.nn.utils.clip_grad_norm_(params, 1.)
+            if split:
+                detector_params = list(self.branch.detector.parameters()) + list(self.branch.risk_head.parameters())
+                dn = torch.nn.utils.clip_grad_norm_(detector_params, 1.)
+                rn = torch.nn.utils.clip_grad_norm_(self.branch.ranker.parameters(), 1.)
+                details.update(detector_grad=float(dn), ranker_grad=float(rn))
+                norm = torch.as_tensor(math.hypot(float(dn), float(rn)))
+            else:
+                norm = torch.nn.utils.clip_grad_norm_(params, 1.)
             if not torch.isfinite(loss) or not torch.isfinite(norm) or norm.item() == 0:
                 raise RuntimeError("Missing or non-finite recovery gradient")
             if any(p.grad is not None for p in self.policy.parameters()):
@@ -175,6 +221,8 @@ class RecoveryMixin:
                        episodes=self.rollout_ids, rollouts=step * settings["envs"],
                        supervised=len(self.examples), counts=self.counts - before,
                        peak_mib=torch.cuda.max_memory_allocated() / 2**20)
+            if split:
+                row.update(details, terminal_failure=self.failed)
             if paired:
                 row.update(pair_batches=attempts, rollouts=2 * attempts * settings["envs"])
             write(self.output / "updates.jsonl", row, True)
@@ -237,6 +285,7 @@ def main():
         if opts.get("method") in PAIRED:
             from experiments.etpnav.failure_recovery import replay_env  # register train-only env
             cfg.ENV_NAME = "EdgeGeoPairedTrainEnv"
+        if opts.get("method") in PAIRED or opts.get("method") in DECOUPLED:
             cfg.TASK_CONFIG.TASK.MEASUREMENTS = ["POSITION", "STEPS_TAKEN", "COLLISIONS"]
             actions = cfg.TASK_CONFIG.TASK.POSSIBLE_ACTIONS
             if "HIGHTOLOW" in actions:
@@ -251,7 +300,7 @@ def main():
     trainer_type = RLTrainer
     if not control:
         class RecoveryTrainer(RecoveryMixin, RLTrainer):
-            rollout = wrap_rollout(RLTrainer.rollout)
+            rollout = wrap_rollout(RLTrainer.rollout, training and opts.get("method") in DECOUPLED)
         trainer_type = RecoveryTrainer
     if args.check_config:
         if args.checkpoint:

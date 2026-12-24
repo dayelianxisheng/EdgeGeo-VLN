@@ -106,6 +106,7 @@ def make_plan(spec, upstream, output, checkpoint=None, dune=None, manifest=None)
         plan["inputs_config"] = [str(script), str(script.with_name("study.yaml")),
                                  str(ROOT / "edgegeo/methods/failure_recovery.py"),
                                  str(ROOT / "edgegeo/methods/recovery_options.py"),
+                                 str(ROOT / "edgegeo/methods/decoupled_recovery.py"),
                                  str(script.with_name("paired.py")), str(script.with_name("replay_env.py"))]
         argv += [str(script), "--plan", str(output / "plan.json")]
         if phase == "train":
