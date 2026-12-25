@@ -154,6 +154,9 @@ class RecoveryOptions(FailureRecovery):
 
 def make_head(options):
     from .decoupled_recovery import DECOUPLED, SplitRecovery
+    if options.get("method") == "moon_repair":
+        from .moon_repair import MoonRepair
+        return MoonRepair(hidden=options["hidden"])
     if options.get("method") == "moon_detector":
         from .persistent_deviation import DeviationJudge
         return DeviationJudge(hidden=options["hidden"])

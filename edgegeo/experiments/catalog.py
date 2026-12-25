@@ -58,7 +58,7 @@ def catalog(root=ROOT):
 
 def available_phases(study, variant, root=ROOT):
     protocol = mapping(root / "configs/protocols" / (identifier(study["protocol"]) + ".yaml"))
-    if study["backend"] == "official" or (study["backend"] in ("adapter", "etpnav_recovery") and variant.get("sampling") == "baseline"):
+    if variant.get("eval_only") or study["backend"] == "official" or (study["backend"] in ("adapter", "etpnav_recovery") and variant.get("sampling") == "baseline"):
         return ("eval",)
     return tuple(phase for phase in ("train", "eval", "audit") if phase in protocol)
 

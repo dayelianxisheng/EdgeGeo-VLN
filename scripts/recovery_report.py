@@ -39,12 +39,17 @@ def check_traces(trace, ids, threshold):
                 raise ValueError("Unexpected localization")
             winner = 1 + max((i for i, f in enumerate(fronts) if f == best), key=scores.__getitem__)
             change = ep not in events and risk > threshold
-        elif "failure_probability" in row:
-            risk = row["failure_probability"]
+        elif "failure_probability" in row or "moon_margin" in row:
+            moon = "moon_margin" in row
+            risk = row["moon_margin"] if moon else row["failure_probability"]
+            if moon:
+                window = row["diagnostics"]["window"]
+                if len(window) != min(step,3) or sum(window)/len(window) != risk:
+                    raise ValueError("Invalid MOON window")
             weights = row["conditional_probabilities"]
             kinds = [o["kind"] for o in row["diagnostics"]["options"]]
             if (len(weights) != len(choices) or len(kinds) != len(weights)
-                    or not 0 <= risk <= 1 or not all(0 <= p <= 1 for p in weights)
+                    or not math.isfinite(risk) or (not moon and not 0 <= risk <= 1) or not all(0 <= p <= 1 for p in weights)
                     or not math.isclose(sum(weights), 1., abs_tol=1e-5)):
                 raise ValueError("Invalid detector or conditional ranking")
             totals = {k: sum(p for p, t in zip(weights, kinds) if t == k) for k in dict.fromkeys(kinds)}
@@ -113,7 +118,7 @@ def report(ref_dir, evaluation, route_file):
                  triggered=group(set(events)), untriggered=group(set(ids)-set(events)),
                  by_kind={kind:group({e for e,x in events.items() if x["kind"] == kind})
                           for kind in ("local","return")}, events=events)
-    if plan["variant"].get("method") in {"hfr_split", "repair_split", "localize_split"}:
+    if plan["variant"].get("method") in {"hfr_split", "repair_split", "localize_split", "moon_repair"}:
         # Evaluate the detector against the original policy only before any divergence.
         negatives = sum(1 for value in ref.values() if value["success"])
         hits = sum(1 for ep in events if not ref[ep]["success"])

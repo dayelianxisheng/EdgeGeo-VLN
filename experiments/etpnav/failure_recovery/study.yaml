@@ -90,3 +90,11 @@ variants:
     lr: 0.0003
     hidden: 32
     alpha: 0.10
+  moon_repair:
+    label: Frozen MOON alpha 1% and Repair-Split ranker, at most one override
+    backbone: etpnav
+    method: moon_repair
+    hidden: 32
+    alpha: 0.01
+    threshold: 1.4843020836512248
+    eval_only: true

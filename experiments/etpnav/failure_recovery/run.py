@@ -55,6 +55,10 @@ def wrap_rollout(native, terminal_labels=False):
 
 
 def load_branch(path, plan, branch):
+    if plan["variant"].get("method") == "moon_repair":
+        if plan["phase"] != "eval":
+            raise ValueError("Only frozen evaluation is supported")
+        return branch.restore(path, plan)
     state = torch.load(str(path), map_location="cpu")
     if (state["format"] != VERSION or state["policy_sha256"] != plan["policy_sha256"]
             or state["variant"] != plan["variant"] or not state["updates"]):
