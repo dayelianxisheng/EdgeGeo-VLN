@@ -108,6 +108,15 @@ def make_plan(spec, upstream, output, checkpoint=None, dune=None, manifest=None)
                                  str(ROOT / "edgegeo/methods/recovery_options.py"),
                                  str(ROOT / "edgegeo/methods/decoupled_recovery.py"),
                                  str(script.with_name("paired.py")), str(script.with_name("replay_env.py"))]
+        if options.get("method") in ("moon_history","moon_keep","moon_fork"):
+            import os
+            plan["question"] = "Which recovery rule helps after a frozen MOON alarm?"
+            inputs = Path(os.environ.get("EDGEGEO_MOON_INPUTS", ROOT.parent/"inputs"))
+            plan["frozen_manifest"] = str(inputs/"manifest.json")
+            plan["inputs_config"].extend([str(inputs/f) for f in ("manifest.json","moon.pt","repair.pt","calibration.json")])
+            plan["inputs_config"].extend([str(ROOT/"edgegeo/methods"/(n+".py")) for n in
+                                            ("persistent_deviation","moon_repair","recovery_screen")])
+            plan["inputs_config"].append(str(script.with_name("screen.py")))
         if options.get("method") == "moon_repair":
             plan["question"] = "Can MOON at alpha 1% improve closed-loop SR and SPL with the frozen Repair ranker?"
             plan["inputs_config"].extend([str(ROOT/"edgegeo/methods/persistent_deviation.py"),

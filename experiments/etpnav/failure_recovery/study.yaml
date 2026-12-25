@@ -98,3 +98,30 @@ variants:
     alpha: 0.01
     threshold: 1.4843020836512248
     eval_only: true
+  moon_history:
+    protocol: r2r_moon_screen300
+    label: A - Rank reachable historical exits only
+    backbone: etpnav
+    method: moon_history
+    hidden: 32
+    alpha: 0.01
+    threshold: 1.4843020836512248
+    lr: 0.0003
+  moon_keep:
+    protocol: r2r_moon_screen300
+    label: B - Estimate signed success change before accepting a Repair override
+    backbone: etpnav
+    method: moon_keep
+    hidden: 32
+    alpha: 0.01
+    threshold: 1.4843020836512248
+    lr: 0.0003
+  moon_fork:
+    protocol: r2r_moon_screen300
+    label: C - Select historical fork then exit
+    backbone: etpnav
+    method: moon_fork
+    hidden: 32
+    alpha: 0.01
+    threshold: 1.4843020836512248
+    lr: 0.0003

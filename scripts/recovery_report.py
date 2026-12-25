@@ -52,12 +52,21 @@ def check_traces(trace, ids, threshold):
                     or not math.isfinite(risk) or (not moon and not 0 <= risk <= 1) or not all(0 <= p <= 1 for p in weights)
                     or not math.isclose(sum(weights), 1., abs_tol=1e-5)):
                 raise ValueError("Invalid detector or conditional ranking")
-            totals = {k: sum(p for p, t in zip(weights, kinds) if t == k) for k in dict.fromkeys(kinds)}
+            screen = row.get("screen")
+            if screen in ("moon_history","moon_fork") and set(kinds)!={"return"}:
+                raise ValueError("Local move in a history-only study")
+            groups = row["fronts"] if screen == "moon_fork" else kinds
+            totals = {k: sum(p for p,t in zip(weights,groups) if t==k) for k in dict.fromkeys(groups)}
             if not set(kinds) <= {"local", "return"} or totals != row["type_probabilities"]:
                 raise ValueError("Recovery types disagree with scores")
             kind = max(totals, key=totals.get)
-            winner = 1 + max((i for i,t in enumerate(kinds) if t == kind), key=weights.__getitem__)
+            winner = 1 + max((i for i,t in enumerate(groups) if t == kind), key=weights.__getitem__)
             change = ep not in events and risk > threshold
+            if screen == "moon_keep":
+                gains=row["break_tie_rescue"]
+                if len(gains)!=3 or not all(0<=v<=1 for v in gains) or abs(sum(gains)-1)>1e-5:
+                    raise ValueError("Invalid recovery payoff probabilities")
+                change = change and gains[2]>gains[0]
         else:
             if "probabilities_keep_first" in row:
                 probs = row["probabilities_keep_first"]
@@ -118,7 +127,7 @@ def report(ref_dir, evaluation, route_file):
                  triggered=group(set(events)), untriggered=group(set(ids)-set(events)),
                  by_kind={kind:group({e for e,x in events.items() if x["kind"] == kind})
                           for kind in ("local","return")}, events=events)
-    if plan["variant"].get("method") in {"hfr_split", "repair_split", "localize_split", "moon_repair"}:
+    if plan["variant"].get("method") in {"hfr_split", "repair_split", "localize_split", "moon_repair","moon_history","moon_keep","moon_fork"}:
         # Evaluate the detector against the original policy only before any divergence.
         negatives = sum(1 for value in ref.values() if value["success"])
         hits = sum(1 for ep in events if not ref[ep]["success"])

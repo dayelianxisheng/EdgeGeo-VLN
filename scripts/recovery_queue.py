@@ -30,12 +30,12 @@ def atomic(path, value):
     tmp.replace(path)
 
 
-def progress(out):
+def progress(out, budget=500):
     log = out / "updates.jsonl"
     if log.exists():
         lines = log.read_text().splitlines()
         if lines:
-            return "%d/500 updates" % len(lines)
+            return "%d/%d updates" % (len(lines),budget)
     log = out / "run.log"
     if log.exists():
         with log.open("rb") as f:
@@ -46,13 +46,13 @@ def progress(out):
     return "initializing"
 
 
-def run_phase(name, phase, directory, log, run_id, smoke=False):
+def run_phase(name, phase, directory, log, run_id, smoke=False, budget=500):
     args = [sys.executable, "scripts/experiment.py", "run", "failure_recovery/" + name,
             "--phase", phase, "--id", run_id]
     if smoke:
         args.append("--smoke")
     if phase == "eval":
-        checkpoint = "recovery.step1.pt" if smoke else "recovery.step500.pt"
+        checkpoint = "recovery.step1.pt" if smoke else "recovery.step%d.pt" % budget
         args.extend(["--checkpoint", str(directory / "train" / checkpoint)])
     with log.open("x") as stream:
         with subprocess.Popen(args, cwd=ROOT, stdout=stream, stderr=subprocess.STDOUT) as proc:
@@ -61,7 +61,7 @@ def run_phase(name, phase, directory, log, run_id, smoke=False):
                     code = proc.wait(timeout=30)
                     break
                 except subprocess.TimeoutExpired:
-                    print(now(), name, phase, progress(directory / phase), flush=True)
+                    print(now(), name, phase, progress(directory / phase, 1 if smoke else budget), flush=True)
     if code or read_json(directory / phase / "status.json")["state"] != "complete":
         raise RuntimeError("Failed, inspect " + str(log))
 

@@ -57,7 +57,7 @@ def catalog(root=ROOT):
 
 
 def available_phases(study, variant, root=ROOT):
-    protocol = mapping(root / "configs/protocols" / (identifier(study["protocol"]) + ".yaml"))
+    protocol = mapping(root / "configs/protocols" / (identifier(variant.get("protocol",study["protocol"])) + ".yaml"))
     if variant.get("eval_only") or study["backend"] == "official" or (study["backend"] in ("adapter", "etpnav_recovery") and variant.get("sampling") == "baseline"):
         return ("eval",)
     return tuple(phase for phase in ("train", "eval", "audit") if phase in protocol)
@@ -71,7 +71,7 @@ def resolve(name, phase, root=ROOT):
             break
     else:
         raise ValueError(f"Unknown experiment {name!r}. Run 'list' to see available variants.")
-    protocol = mapping(root / "configs/protocols" / (identifier(study["protocol"]) + ".yaml"))
+    protocol = mapping(root / "configs/protocols" / (identifier(variant.get("protocol",study["protocol"])) + ".yaml"))
     if phase not in available_phases(study, variant, root) or phase not in protocol:
         raise ValueError(f"No {phase} protocol for {name}")
     params = protocol[phase]
@@ -82,10 +82,11 @@ def resolve(name, phase, root=ROOT):
         raise ValueError("Invalid training budget")
     options = dict(variant)
     label = options.pop("label", key)
+    protocol_name = options.pop("protocol",study["protocol"])
     return {
         "name": key, "phase": phase, "question": study["question"],
         "group": study["group"], "study_directory": study["directory"], "label": label,
         "control": study.get("control"), "backend": study["backend"],
-        "protocol": study["protocol"], "task": identifier(protocol["task"]),
+        "protocol": protocol_name, "task": identifier(protocol["task"]),
         "settings": params, "variant": options,
     }

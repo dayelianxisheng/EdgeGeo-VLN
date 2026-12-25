@@ -22,6 +22,9 @@ from edgegeo.methods.failure_recovery import RecoveryState, recovery_loss
 from edgegeo.methods.recovery_options import PAIRED, RouteState, make_head
 from experiments.etpnav.failure_recovery.paired import collect_pairs, prepare_pairs
 
+from edgegeo.methods.recovery_screen import SCREENS
+from experiments.etpnav.failure_recovery.screen import collect_benefits, history_label, objective
+
 VERSION = "historical-fork-v1"
 
 
@@ -63,7 +66,14 @@ def load_branch(path, plan, branch):
     if (state["format"] != VERSION or state["policy_sha256"] != plan["policy_sha256"]
             or state["variant"] != plan["variant"] or not state["updates"]):
         raise ValueError("Recovery checkpoint does not match this policy and configuration")
-    if "method" in plan["variant"] and not plan.get("smoke") and state["updates"] != 500:
+    if plan["variant"].get("method") in SCREENS:
+        if state["updates"] != (1 if plan.get("smoke") else 300) or bool(state["smoke"]) != bool(plan.get("smoke")):
+            raise ValueError("Wrong screen budget")
+        branch.import_frozen(plan["frozen_manifest"],plan)
+        for key,v in branch.named_parameters():
+            if not v.requires_grad and not torch.equal(v.detach().cpu(),state["branch"][key]):
+                raise ValueError("Unexpected update to frozen parameter "+key)
+    elif "method" in plan["variant"] and not plan.get("smoke") and state["updates"] != 500:
         raise ValueError("Formal recovery evaluation requires update 500")
     if state["smoke"] and not plan.get("smoke"):
         raise ValueError("Smoke weights cannot be used for formal evaluation")
@@ -84,6 +94,8 @@ class RecoveryMixin:
         with torch.random.fork_rng(devices=[]):
             self.branch = make_head(self.options).to(self.device)
         self.branch.train(self.training_branch)
+        if self.training_branch and self.options.get("method") in SCREENS:
+            self.branch.import_frozen(self.plan["frozen_manifest"],self.plan)
         if not self.training_branch:
             print("Restored recovery update", load_branch(self.weights, self.plan, self.branch))
         self.states = WeakKeyDictionary()
@@ -136,7 +148,9 @@ class RecoveryMixin:
                 self.counts["eligible"] += 1
                 if training:
                     target = decision.target(int(teachers[i]))
-                    if isinstance(decision, SplitDecision):
+                    if self.options.get("method") in SCREENS:
+                        history_label(self,i,graph,ids,decision,int(teachers[i]))
+                    elif isinstance(decision, SplitDecision):
                         self.examples.append((episode, decision, target))
                         if target:
                             self.counts["expert_alternatives"] += 1
@@ -170,13 +184,15 @@ class RecoveryMixin:
         self._set_config()
         obs, acts = self._init_envs()
         self._initialize_policy(self.config, True, observation_space=obs, action_space=acts)
-        params = list(self.branch.parameters())
+        screen = self.options.get("method") in SCREENS
+        benefit = self.options.get("method") == "moon_keep"
+        params = [p for p in self.branch.parameters() if p.requires_grad]
         optimizer = torch.optim.AdamW(params, lr=self.options["lr"])
         settings = self.plan["settings"]
         self.logs = defaultdict(list)
         updates = settings["iterations"]
         split = self.options.get("method") in DECOUPLED
-        paired = self.options.get("method") in PAIRED
+        paired = benefit or self.options.get("method") in PAIRED
         triplet = self.options.get("method") == "localize_split"
         if paired or triplet:
             prepare_pairs(self)
@@ -188,7 +204,9 @@ class RecoveryMixin:
             self.loss = 0.
             self.rollout_ids.clear()
             optimizer.zero_grad(set_to_none=True)
-            if split:
+            if benefit:
+                collect_benefits(self,write)
+            elif screen or split:
                 self.failed = {}
                 self.rollout("train", 1., 0.)
                 if len(self.failed) != settings["envs"] or set(self.rollout_ids) != self.failed.keys():
@@ -201,12 +219,14 @@ class RecoveryMixin:
                 self.rollout("train", 1., self.options["teacher_ratio"])
             if len(self.rollout_ids) != settings["envs"]:
                 raise RuntimeError("Incomplete training rollout batch")
-            if (paired or triplet) and not self.examples:
+            if (screen or paired or triplet) and not self.examples:
                 if attempts - step > max(5, updates // 5):
                     raise RuntimeError("Too many unmatched batches, check pairs.jsonl")
                 continue
             step += 1
-            if split:
+            if screen:
+                loss = objective(self.examples,self.options["method"])
+            elif split:
                 loss, details = split_loss(self.examples, self.failed)
             elif triplet:
                 loss, details = counterfactual_loss(self.examples, self.failed, self.probes)
@@ -227,6 +247,8 @@ class RecoveryMixin:
                 norm = torch.nn.utils.clip_grad_norm_(params, 1.)
             if not torch.isfinite(loss) or not torch.isfinite(norm) or norm.item() == 0:
                 raise RuntimeError("Missing or non-finite recovery gradient")
+            if screen and any(p.grad is not None for p in self.branch.parameters() if not p.requires_grad):
+                raise RuntimeError("Unexpected frozen module gradient")
             if any(p.grad is not None for p in self.policy.parameters()):
                 raise RuntimeError("Unexpected policy gradient")
             group = optimizer.param_groups[0]
@@ -236,6 +258,9 @@ class RecoveryMixin:
                        episodes=self.rollout_ids, rollouts=step * settings["envs"],
                        supervised=len(self.examples), counts=self.counts - before,
                        peak_mib=torch.cuda.max_memory_allocated() / 2**20)
+            if screen:
+                row.update(rollouts=attempts*settings["envs"]*(2 if benefit else 1),
+                           trainable_parameters=sum(p.numel() for p in params))
             if split or triplet:
                 row.update(details, terminal_failure=self.failed)
             if triplet:
@@ -300,10 +325,10 @@ def main():
             raise ValueError("Training split mismatch")
         cfg.IL.iters = settings["iterations"]
         triplet = opts.get("method") == "localize_split"
-        if triplet or opts.get("method") in PAIRED:
+        if triplet or opts.get("method") in PAIRED or opts.get("method") == "moon_keep":
             from experiments.etpnav.failure_recovery import replay_env  # register train-only env
             cfg.ENV_NAME = "EdgeGeoTripletTrainEnv" if triplet else "EdgeGeoPairedTrainEnv"
-        if triplet or opts.get("method") in PAIRED or opts.get("method") in DECOUPLED or opts.get("method") == "moon_detector":
+        if triplet or opts.get("method") in PAIRED or opts.get("method") in DECOUPLED or opts.get("method") == "moon_detector" or opts.get("method") in SCREENS:
             cfg.TASK_CONFIG.TASK.MEASUREMENTS = ["POSITION", "STEPS_TAKEN", "COLLISIONS"]
             actions = cfg.TASK_CONFIG.TASK.POSSIBLE_ACTIONS
             if "HIGHTOLOW" in actions:
@@ -326,9 +351,11 @@ def main():
         trainer_type = JudgeTrainer
     elif not control:
         class RecoveryTrainer(RecoveryMixin, RLTrainer):
-            rollout = wrap_rollout(RLTrainer.rollout, training and opts.get("method") in DECOUPLED)
+            rollout = wrap_rollout(RLTrainer.rollout, training and opts.get("method") in DECOUPLED+("moon_history","moon_fork"))
         trainer_type = RecoveryTrainer
     if args.check_config:
+        if opts.get("method") in SCREENS and not args.checkpoint:
+            make_head(opts).import_frozen(plan["frozen_manifest"],plan)
         if args.checkpoint:
             load_branch(args.checkpoint, plan, make_head(opts))
         print("ETPNav config OK", trainer_type.__name__, cfg.IL.ckpt_to_load)
@@ -349,7 +376,7 @@ def main():
         trainer.eval()
     summary = dict(iterations=settings.get("iterations", 0),
                    episodes=trainer.actual_rollouts if training else len(trainer.stat_eps),
-                   trainable_parameters=sum(p.numel() for p in trainer.branch.parameters()) if training else 0,
+                   trainable_parameters=sum(p.numel() for p in trainer.branch.parameters() if p.requires_grad) if training else 0,
                    counts=dict(getattr(trainer, "counts", {})), control=control,
                    peak_mib=torch.cuda.max_memory_allocated() / 2**20)
     print(json.dumps(summary))

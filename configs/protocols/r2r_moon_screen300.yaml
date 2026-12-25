@@ -1,0 +1,13 @@
+task: r2r
+eval:
+  envs: 8
+  seed: 100
+  split: val_unseen
+  episodes: 1839
+  routes: 613
+train:
+  envs: 8
+  seed: 61
+  split: train
+  iterations: 300
+  warmup: 20

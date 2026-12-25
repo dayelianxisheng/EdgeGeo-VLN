@@ -154,6 +154,9 @@ class RecoveryOptions(FailureRecovery):
 
 def make_head(options):
     from .decoupled_recovery import DECOUPLED, SplitRecovery
+    from .recovery_screen import SCREENS, RecoveryScreen
+    if options.get("method") in SCREENS:
+        return RecoveryScreen(options["method"], options["hidden"])
     if options.get("method") == "moon_repair":
         from .moon_repair import MoonRepair
         return MoonRepair(hidden=options["hidden"])
